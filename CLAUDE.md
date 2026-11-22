@@ -373,6 +373,15 @@ headlines score ≥ 0.89 raw, so everything would merge. What the code does inst
   Settings and onboarding's last step show an iCloud tile (`ICloudSettings`); whether iCloud is
   on comes from CloudKit's account status (iCloud Drive's token said no with Drive off), or in
   the Simulator from the store having data. Tested 2026-11-17 on a fresh iPad install.
+  Fixed 2026-11-22 (sync "didn't work" between set-up devices): `UserDefaults.didChangeNotification`
+  fires inside each `set`, so while `received` applied the first incoming setting, `pushSettings`
+  wrote this device's old values of the rest back over iCloud, reverting the other device too.
+  Now `applying` mutes pushes while iCloud's values are written, and `known` (each setting as last
+  written to or taken from iCloud) means only a setting changed here is pushed. A missing value in
+  iCloud never empties a setting or the topics here; reads another device's write dropped are put
+  back (`keepOwnReads`); `foreground()` re-checks the store on every return to the app. Checked
+  with a harness and a Simulator launch only: the Simulators aren't signed in to iCloud, so
+  cross-device sync still needs two real devices.
 - SwiftData stays local (`ModelConfiguration(cloudKitDatabase: .none)`): with the iCloud
   entitlement it would otherwise try to sync and crash on launch (unique attributes).
 - Feed performance: `FeedSections` works the sections out once per render. Computed

@@ -56,6 +56,15 @@ import SwiftData
 
   /// Link → fingerprint, so stored articles aren't hashed again on every change.
   @ObservationIgnored private var fingerprints: [String: String] = [:]
+  /// Each synced setting as this device last wrote it to, or took it from, iCloud (missing: none).
+  /// Only a setting that differs from this was changed here and is written; any other difference
+  /// is news from another device waiting to be applied, never something to write over.
+  @ObservationIgnored private var known: [String: Any] = [:]
+  /// True while settings from iCloud are being written here. `UserDefaults.didChangeNotification`
+  /// arrives inside each `set`, so without it the first setting taken made `pushSettings` write
+  /// this device's old values of the rest back over the ones that had just arrived.
+  @ObservationIgnored private var applying = false
+  @ObservationIgnored private var wasSetUp = false
 
   func start(_ pipeline: FeedSyncPipeline) {
     self.pipeline = pipeline
@@ -68,9 +77,25 @@ import SwiftData
       MainActor.assumeIsolated { CloudSync.shared.pushSettings() }
     }
     cloud.synchronize()
+    wasSetUp = isSetUp
     join()
+    remember(Self.mirroredKeys)
     refreshWaiting()
     Task { await refreshAccount() }
+  }
+
+  /// Back in the app: what changed elsewhere while it was away, in case its notice was missed.
+  func foreground() {
+    guard pipeline != nil else { return }
+    cloud.synchronize()
+    received(Self.mirroredKeys + [Self.readKey, Self.topicsKey])
+    Task { await refreshAccount() }
+  }
+
+  /// Notes the settings as they are here as what iCloud and this device agree on.
+  private func remember(_ keys: [String]) {
+    let defaults = UserDefaults.standard
+    for key in keys { known[key] = defaults.object(forKey: key) }
   }
 
   /// What another device left in iCloud, counted for onboarding's offer.
@@ -85,9 +110,13 @@ import SwiftData
   /// and reads from iCloud, and is set up.
   func adoptFromCloud() {
     let defaults = UserDefaults.standard
+    applying = true
     for key in Self.mirroredKeys {
       if let value = cloud.object(forKey: key) { defaults.set(value, forKey: key) }
     }
+    applying = false
+    remember(Self.mirroredKeys)
+    wasSetUp = isSetUp
     waiting = nil
     if let pipeline { pipeline.replaceTopics(with: Self.topics(cloud.data(forKey: Self.topicsKey))) }
     outletsArrived(force: true)
@@ -107,6 +136,7 @@ import SwiftData
     // Settings and outlets: iCloud's when it has them (another device came first), else this
     // device's. Own feeds from both.
     var outletsChanged = false
+    applying = true
     for key in Self.mirroredKeys {
       // Not set up yet: outlets wait for onboarding's offer.
       if !isSetUp, Self.outletKeys.contains(key) { continue }
@@ -128,6 +158,7 @@ import SwiftData
         cloud.set(local, forKey: key)
       }
     }
+    applying = false
     if outletsChanged { outletsArrived() }
     // Reads and topics: both devices'.
     var reads = cloudReads()
@@ -144,14 +175,21 @@ import SwiftData
 
   // MARK: From this device
 
-  /// After any setting changed here: the synced ones go to iCloud when they differ.
+  /// After any setting changed here: the synced ones changed here go to iCloud.
   func pushSettings() {
+    guard !applying else { return }
     let defaults = UserDefaults.standard
+    let setUp = isSetUp
+    // Onboarding just finished: this device's choice goes up whole.
+    let justSetUp = setUp && !wasSetUp
+    wasSetUp = setUp
     for key in Self.mirroredKeys {
       // Not set up yet: nothing chosen here may write over another device's choice.
-      if !isSetUp, Self.outletKeys.contains(key) { continue }
+      if !setUp, Self.outletKeys.contains(key) { continue }
       let local = defaults.object(forKey: key)
-      guard !Self.same(local, cloud.object(forKey: key)) else { continue }
+      let changedHere = !Self.same(local, known[key]) || (justSetUp && Self.outletKeys.contains(key))
+      known[key] = local
+      guard changedHere, !Self.same(local, cloud.object(forKey: key)) else { continue }
       if let local { cloud.set(local, forKey: key) } else { cloud.removeObject(forKey: key) }
     }
   }
@@ -178,22 +216,44 @@ import SwiftData
   private func received(_ keys: [String]) {
     let defaults = UserDefaults.standard
     var outletsChanged = false
+    applying = true
     for key in keys where Self.mirroredKeys.contains(key) {
       // Not set up yet: onboarding offers them instead (`waiting`).
       if !isSetUp, Self.outletKeys.contains(key) { continue }
-      let value = cloud.object(forKey: key)
-      guard !Self.same(value, defaults.object(forKey: key)) else { continue }
+      // Nothing in iCloud (signed out, another account, not downloaded yet) never empties a
+      // setting here: no outlets chosen would mean nothing is read.
+      guard let value = cloud.object(forKey: key) else { continue }
       // A device that has been set up stays set up.
       if key == Self.onboardedKey, value as? Bool != true { continue }
+      known[key] = value
+      guard !Self.same(value, defaults.object(forKey: key)) else { continue }
       defaults.set(value, forKey: key)
-      if [Self.chosenKey, Self.customKey, Self.onboardedKey, Self.hiddenKey].contains(key) { outletsChanged = true }
+      if Self.outletKeys.contains(key) { outletsChanged = true }
     }
+    applying = false
     if outletsChanged { outletsArrived() }
     refreshWaiting()
-    if keys.contains(Self.readKey) { applyReads() }
-    if keys.contains(Self.topicsKey), let pipeline {
-      pipeline.replaceTopics(with: Self.topics(cloud.data(forKey: Self.topicsKey)))
+    if keys.contains(Self.readKey) {
+      applyReads()
+      keepOwnReads()
     }
+    // No topics in iCloud yet is not "every topic removed".
+    if keys.contains(Self.topicsKey), let pipeline, let data = cloud.data(forKey: Self.topicsKey) {
+      pipeline.replaceTopics(with: Self.topics(data))
+    }
+  }
+
+  /// Reads are one value in iCloud, and the last device to write it wins: reads made here that
+  /// another device's write left out go back in.
+  private func keepOwnReads() {
+    let cutoff = Date.now.timeIntervalSince1970 - Self.keepReads
+    var reads = cloudReads()
+    var missing = false
+    for (url, time) in ReadLedger.seenTimes where time > cutoff {
+      let key = fingerprint(url)
+      if (reads[key] ?? 0) < time { reads[key] = time; missing = true }
+    }
+    if missing { writeReads(reads) }
   }
 
   private func outletsArrived(force: Bool = false) {

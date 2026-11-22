@@ -75,6 +75,7 @@ struct NewnewApp: App {
       switch phase {
       case .active:
         IntelligenceService.refreshAvailability()
+        CloudSync.shared.foreground()
         // Back after hours away too: the sync runs in Today's top, under what you were reading.
         Task { await syncInForeground() }
       case .background:
