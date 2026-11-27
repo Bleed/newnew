@@ -421,6 +421,40 @@ enum IntelligenceService {
     return nil
   }
 
+  // MARK: Ranking
+
+  /// How important a news story is for a general reader, 1–5, from its outlets' headlines: an
+  /// editor's judgement of consequence and reach, which counting outlets can't give. The second
+  /// use that isn't a tap (2026-11-27): the top 20 news stories after a sync, each once, and only
+  /// while ranking with Apple Intelligence is on (`ImportanceSignals.ranksWithAI`). Nil without
+  /// the model or when it declines.
+  static func importance(of sources: [Source]) async -> Int? {
+    #if canImport(FoundationModels)
+      let sources = sources.filter { OutletRules.allowsAI($0.outlet) }
+      guard isAvailable, !sources.isEmpty else { return nil }
+      let instructions = """
+        You are a front-page news editor. Rate how important a news story is for a general reader \
+        today, from 1 to 5, by its consequences and how many people it affects, not by how \
+        dramatic or popular it sounds. 1: minor (a celebrity, a sports result, a local incident, a \
+        product, a routine market move). 2: of interest to some. 3: notable national news. 4: major \
+        (affects a country, a big market or many lives). 5: historic or affecting millions (war, a \
+        disaster with many deaths, a national election, a decision changing many lives).
+        """
+      let prompt = "Headlines about one story:\n" + sources.prefix(6).map { "- \($0.title). \(cleanHTML($0.snippet))" }.joined(separator: "\n")
+      if let response = try? await LanguageModelSession(instructions: instructions).respond(to: prompt, generating: GeneratedImportance.self) {
+        return min(max(response.content.importance, 1), 5)
+      }
+      // Hard news trips the default guardrails (war, attacks): the permissive ones, as a digit.
+      let model = SystemLanguageModel(guardrails: .permissiveContentTransformations)
+      if let response = try? await LanguageModelSession(model: model, instructions: instructions + " Answer with the digit only.").respond(to: prompt),
+        let digit = response.content.first(where: { ("1"..."5").contains(String($0)) })
+      {
+        return Int(String(digit))
+      }
+    #endif
+    return nil
+  }
+
   // MARK: Topics
 
   /// A followed or muted topic as example headlines (compared with stories by meaning) and a
@@ -501,5 +535,11 @@ enum IntelligenceService {
     var exampleHeadlines: [String]
     @Guide(description: "Names of people, products, places or events that rarely appear outside this topic, lower case. Never broad words like device, service or tech.", .maximumCount(6))
     var keywords: [String]
+  }
+
+  @Generable
+  struct GeneratedImportance {
+    @Guide(description: "How important the story is for a general reader, 1 (minor) to 5 (historic).", .range(1...5))
+    var importance: Int
   }
 #endif

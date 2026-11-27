@@ -79,6 +79,7 @@ struct TopicsSheet: View {
 
           LookSettings().padding(.top, 10)
           ReadStoriesSettings().padding(.top, 10)
+          RankingSettings().padding(.top, 10)
 
           BackgroundRefreshSettings().padding(.top, 10)
 
@@ -291,6 +292,38 @@ struct ReadStoriesSettings: View {
           }
         }
       }
+      .padding(14)
+      .tile(.plain, radius: 16)
+    }
+  }
+}
+
+/// Whether Apple Intelligence helps rank the news (`ImportanceSignals.ranksWithAI`): on by
+/// default where it runs; the ranking works without it.
+struct RankingSettings: View {
+  @AppStorage(ImportanceSignals.aiKey) private var rankWithAI = true
+  @Environment(\.modelContext) private var context
+
+  var body: some View {
+    let available = IntelligenceService.isAvailable
+    VStack(alignment: .leading, spacing: 10) {
+      Eyebrow("Ranking")
+      Toggle(isOn: Binding(get: { rankWithAI && available }, set: { on in
+        rankWithAI = on
+        ImportanceSignals.shared.setRanksWithAI(on, context: context)
+      })) {
+        VStack(alignment: .leading, spacing: 3) {
+          Text("Rank with Apple Intelligence").font(.body.weight(.medium))
+          Text(available
+            ? "After each refresh, Apple Intelligence on this \(UIDevice.current.model) judges how much the top news stories matter, which moves them up or down a little. Without it, stories are ranked by how widely and how prominently they're covered."
+            : "Needs Apple Intelligence. Stories are ranked by how widely and how prominently they're covered.")
+            .font(.footnote)
+            .tileSecondary()
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      }
+      .toggleStyle(.swiss)
+      .disabled(!available)
       .padding(14)
       .tile(.plain, radius: 16)
     }

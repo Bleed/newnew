@@ -33,7 +33,7 @@ const STOPWORDS = new Set(
   told amid after over into make made says said could would year time times back like also more just make than
   according officials official government minister president leader country state city world`.split(/\s+/))
 
-function words(text) {
+export function words(text) {
   return (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter(w => w.length >= 4 && !STOPWORDS.has(w) && !/^\d+$/.test(w))
 }
 
@@ -48,14 +48,15 @@ export const NO_MINING = new Set([
   'Politico', 'Politico Europe', 'Sky News', 'Sky Sports', 'The Hill', 'New Scientist', 'Financial Times',
 ])
 
-/** Groups the run's fresh articles into stories covered by several outlets. */
-export function findStories(articles, now = Date.now()) {
+/** Groups the run's fresh articles into stories covered by several outlets. `window`: how fresh
+ * an article must be (3 hours for breaking news; the importance list looks back a day). */
+export function findStories(articles, now = Date.now(), { window = NEW_WINDOW, minOutlets = MIN_OUTLETS } = {}) {
   const docs = articles.filter(a => !NO_MINING.has(a.outlet)).map(a => ({ a, all: new Set(words(`${a.title} ${a.snippet}`)), title: new Set(words(a.title)) }))
   const df = new Map()
   for (const d of docs) for (const w of d.all) df.set(w, (df.get(w) ?? 0) + 1)
   const rare = w => { const n = df.get(w) ?? 0; return n >= 2 && n <= 15 }
 
-  const fresh = docs.filter(d => now - Date.parse(d.a.publishedAt) < NEW_WINDOW)
+  const fresh = docs.filter(d => now - Date.parse(d.a.publishedAt) < window)
   const parent = fresh.map((_, i) => i)
   const find = i => (parent[i] === i ? i : (parent[i] = find(parent[i])))
   for (let i = 0; i < fresh.length; i++) {
@@ -72,7 +73,7 @@ export function findStories(articles, now = Date.now()) {
   const stories = []
   for (const group of groups.values()) {
     const outlets = new Set(group.map(d => d.a.outlet))
-    if (outlets.size < MIN_OUTLETS) continue
+    if (outlets.size < minOutlets) continue
     // The story's words: rare words in at least half its articles, rarest first.
     const counts = new Map()
     for (const d of group) for (const w of d.all) if (rare(w)) counts.set(w, (counts.get(w) ?? 0) + 1)
@@ -95,6 +96,8 @@ export function findStories(articles, now = Date.now()) {
       context,
       urls: group.map(d => d.a.url),
       articles: group.length,
+      outletNames: [...outlets],
+      newest: Math.max(...group.map(d => Date.parse(d.a.publishedAt))),
     })
   }
   return stories.sort((a, b) => b.outlets - a.outlets)

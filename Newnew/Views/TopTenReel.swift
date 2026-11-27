@@ -81,8 +81,9 @@ struct TopTen: Identifiable {
     // A pillar takes part when one of its stories has at least 3 outlets in the last day.
     let active = Set(facts.filter { $0.outletsToday >= 3 }.map(\.pillar))
     // Several outlets, in an active pillar, and not read with nothing new since.
+    ImportanceSignals.shared.prepare(facts.map(\.cluster))
     let candidates = facts.filter { fact in
-      guard active.contains(fact.pillar), fact.outlets >= 2 else { return false }
+      guard active.contains(fact.pillar), FeedSections.isWidelyCovered(fact.cluster, outlets: fact.outlets) else { return false }
       if case .settledRead = ReadLedger.status(for: fact.cluster) { return false }
       return true
     }

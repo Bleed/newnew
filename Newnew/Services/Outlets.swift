@@ -8,7 +8,14 @@ nonisolated struct OutletInfo: Codable, Hashable, Identifiable, Sendable {
   var kinds: [String]
   /// The outlet's feeds, which each iPhone reads itself (`FeedFetcher`).
   var feeds: [FeedSource]?
+  /// The outlet's front page (its editors' top stories), read only for where stories sit on it
+  /// (`ImportanceSignals`), never for articles.
+  var front: [String]?
   var id: String { outlet }
+
+  /// A general news desk (the BBC, NPR, CBC…) rather than the specialist press (CNBC, STAT,
+  /// ESPN): it has a world, politics, US or local feed. A story general desks cover ranks higher.
+  var isGeneral: Bool { categories.contains { ["World", "Politics", "US", "Local"].contains($0) } }
 
   /// A podcast and nothing else: listed under its category's podcasts, off until chosen
   /// (podcast feeds are large).
@@ -33,6 +40,8 @@ nonisolated struct FeedSource: Codable, Hashable, Sendable {
   var kind: String?
   /// Local-news feeds: the outlet's country.
   var country: String?
+  /// The feed lists stories in its editors' order, like a front page (CNBC's top news, ESPN).
+  var front: Bool?
 }
 
 nonisolated enum OutletGroup: Hashable, Identifiable, Sendable {
@@ -223,6 +232,18 @@ nonisolated enum OutletRules {
       (info.feeds ?? []).filter { shows(Pillar(category: $0.category)) }.map { (info.outlet, $0) }
     }
   }
+
+  /// The chosen outlets' front pages: their top-stories feeds, and their feeds that list stories
+  /// in the editors' order. Read for ranking only (`ImportanceSignals`).
+  var chosenFronts: [(outlet: String, url: String)] {
+    catalog.filter { selection.contains($0.outlet) }.flatMap { info in
+      (info.front ?? []).map { (info.outlet, $0) }
+        + (info.feeds ?? []).filter { $0.front == true && shows(Pillar(category: $0.category)) }.map { (info.outlet, $0.url) }
+    }
+  }
+
+  /// General news desks by name, for ranking. Own feeds count as specialist.
+  var generalOutlets: Set<String> { Set(catalog.filter(\.isGeneral).map(\.outlet)) }
 
   /// Whether the category is read (not turned off in the outlet picker).
   func shows(_ pillar: Pillar) -> Bool { !hiddenPillars.contains(pillar) }

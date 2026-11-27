@@ -98,7 +98,11 @@ group "Team" gets every upload automatically. The icon must stay opaque (no alph
 ## Server job (github-scraper)
 
 - Publishes only `outlets.json` (each outlet: categories, kinds, `feeds` [url, category, kind,
-  country]), `status.json` (each feed's health) and `privacy.html`. No news.
+  country, front], `front`), `status.json` (each feed's health), `importance.json` (the day's
+  stories as words, link fingerprints and counts, scripts/importance.mjs) and `privacy.html`. No
+  news. Node isn't installed on the Mac: the scripts can be tested with macOS's JavaScriptCore
+  (`/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc`, imports
+  and exports stripped, `readFile` for input).
 - Breaking push: reads the news feeds' headlines in memory (not light pillars, videos or
   podcasts), finds stories many outlets report (alerts.mjs) and sends them via CloudKit. No
   publisher's headline leaves the job (2026-11-17): the record's `headline` field holds the
@@ -241,10 +245,40 @@ headlines score ≥ 0.89 raw, so everything would merge. What the code does inst
 
 ## Ranking, media and the dot boards
 
-- Top stories are ordered by `FeedSections.importance`: log(outlets) + 0.6·log(outlets in the
-  last 2 h), times freshness (6 h half-life, floor 25 %), × 0.4 once read with nothing new.
-  One order for all stories, followed or not (a followed story only keeps its topic label);
-  "In brief" is newest first.
+- Top stories are ordered by `FeedSections.importance` (2026-11-27, signals in
+  `ImportanceSignals`, Services/Importance.swift): breadth log(1 + general desks + ½ specialist
+  outlets) (+0.15 when both; a general desk has a World/Politics/US/Local feed, `isGeneral`),
+  or the server list's breadth × 0.9 when it sees the story wider; + 0.5·log(1 + front), the sum
+  of each outlet's best front-page place (1 at the top of a feed in the editors' order, down to
+  0.2 by the 13th; 0.6 for any place on a top-stories list sorted by time); + 0.6·log(1 + outlets
+  in the last 2 h); + 0.25·log(articles per outlet, ≤ 3); + up to 0.2 for staying power (≥ 6 h
+  and 2+ outlets in the last 6 h); times freshness (6 h half-life, floor 25 %), × 0.4 once read
+  with nothing new, × 0.75–1.25 for Apple Intelligence's 1–5 when on. One order for all
+  stories, followed or not (a followed story only keeps its topic label); "In brief" is newest
+  first. News reaches the top (and the Top 10) with 2+ own outlets or a server-list match
+  (`isWidelyCovered`).
+- Front pages: feeds.json entries with `"kind": "front"` (BBC News top stories, ABC News, CBC,
+  DW, NPR, The Japan Times) go to `outlets.json` as the outlet's `front` (older builds never see
+  them as feeds), and `"front": true` marks feeds already listed in the editors' order (CNBC,
+  Times of India, MarketWatch, ESPN, CBS Sports, BBC Sport). The phone reads the chosen
+  outlets' (`OutletStore.chosenFronts`, `FeedFetcher.frontWeights`) alongside each sync.
+  Checked 2026-11-27: those were the curated ones; most outlets' "top" feeds are just newest
+  first. No NO_MINING outlet's front page is used.
+- The server's list (importance.json on GitHub Pages, `ImportanceSignals.listURL`, override
+  `NEWNEW_IMPORTANCE_URL`): the day's stories from 3 outlets up, grouped around a centre
+  article (`coherentStories`: an article joins only when it shares 3 rare words, or 2 in both
+  headlines, with the centre; union-find over a day chained Spain's election, the EU budget and
+  an airline's bankruptcy into one), each with its rare words, link fingerprints (SHA-256, 12 hex),
+  outlets, general desks and front sum. No headlines. The phone matches a story by 2 shared
+  links, or 1 and 2 words, else 3 of its 6 rarest words within 36 h; each server story boosts
+  only its best match here (`prepare`: the phone had kept Nvidia's pieces apart and all four
+  climbed). Measured on the live feed with 5 outlets: Zelensky's Trump–Putin remark (1 outlet
+  here, 8 desks there) went from 9th to 1st.
+- Apple Intelligence rates the top 20 news stories 1–5 after a sync with the app open
+  (`ImportanceSignals.rateTopStories`, `IntelligenceService.importance`; re-rated when coverage
+  grows by half; noAI outlets left out), when Settings › Ranking › "Rank with Apple
+  Intelligence" (`rankWithAI`, on by default, synced through iCloud) is on. Not testable in the
+  Simulator.
 - Feeds can be `"kind": "video"` (YouTube channel feed: `videoID`, HD thumbnail, Shorts
   skipped), `"podcast"` (`audioURL`, `audioSeconds`, no picture) or `"chart"` (`isChart`: shown
   whole on white, kept 14 days). Cards get "Listen · n min" (AudioPlayer, background audio, Lock
@@ -393,7 +427,8 @@ headlines score ≥ 0.89 raw, so everything would merge. What the code does inst
    `FoundationModels`, `SwiftData`, `ImageIO`).
 2. Bulk work (every article) uses only `NaturalLanguage` + `Accelerate`. `FoundationModels` runs
    on a tap, for one story or one topic, and its result is cached (`cachedPerspectiveBriefJSON`).
-   One exception: a breaking alert's line (≤ 6 a day), written when the push wakes the app.
+   Exceptions: a breaking alert's line (≤ 6 a day), written when the push wakes the app; and
+   the ranking's 1–5 for the top 20 news stories after a sync, optional (Settings › Ranking).
 3. Apple's default guardrails refuse much hard news ("May contain sensitive content" on riots,
    war). Briefs then retry with `.permissiveContentTransformations` (plain text in a SUMMARY/
    AGREE/DIFFER/ANGLE line format, parsed), and only then fall back to the headline preview with

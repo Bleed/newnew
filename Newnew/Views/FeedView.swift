@@ -1440,6 +1440,7 @@ struct FeedSections {
 
 
     let outlets = Dictionary(uniqueKeysWithValues: visible.map { ($0.id, Set($0.articles.map(\.outlet)).count) })
+    ImportanceSignals.shared.prepare(visible)
     let importance = Dictionary(uniqueKeysWithValues: visible.map { ($0.id, Self.importance($0, outlets: outlets[$0.id] ?? 0, now: now, sinksRead: !keepsReadInPlace)) })
     let byImportance = { (a: StoryCluster, b: StoryCluster) in importance[a.id, default: 0] > importance[b.id, default: 0] }
     let newestFirst = { (a: StoryCluster, b: StoryCluster) in a.updatedAt > b.updatedAt }
@@ -1448,7 +1449,7 @@ struct FeedSections {
     case .all:
       // News goes on top when several outlets cover it; a lighter pillar's single-outlet pieces
       // (a review, a lookbook) are its stories too.
-      let top = visible.filter { !(pillars[$0.id] ?? .briefing).isHardNews || outlets[$0.id, default: 0] > 1 }
+      let top = visible.filter { !(pillars[$0.id] ?? .briefing).isHardNews || Self.isWidelyCovered($0, outlets: outlets[$0.id, default: 0]) }
       let queues = Dictionary(grouping: top) { pillars[$0.id] ?? .briefing }.mapValues { $0.sorted(by: byImportance) }
       // Breaking news leads, whatever the mix.
       let breaking = ((queues[.briefing] ?? []) + (queues[.business] ?? [])).filter(Alerts.isBreaking)
@@ -1463,8 +1464,9 @@ struct FeedSections {
       // Episodes and videos: all as cards (Listen and Watch on each), newest first.
       wide = visible.sorted(by: newestFirst)
     default:
-      wide = visible.filter { outlets[$0.id, default: 0] > 1 }.sorted(by: byImportance)
-      brief = visible.filter { outlets[$0.id, default: 0] <= 1 }.sorted(by: newestFirst)
+      let covered = Set(visible.filter { Self.isWidelyCovered($0, outlets: outlets[$0.id, default: 0]) }.map(\.id))
+      wide = visible.filter { covered.contains($0.id) }.sorted(by: byImportance)
+      brief = visible.filter { !covered.contains($0.id) }.sorted(by: newestFirst)
     }
   }
 
@@ -1488,21 +1490,53 @@ struct FeedSections {
     return out
   }
 
-  /// How high a story goes: how widely it's covered, how fast coverage is growing right now,
-  /// and how fresh it is. Coverage counts with diminishing returns (the 18th outlet adds less
-  /// than the 3rd); the story fades with a 6-hour half-life from its newest article; with
-  /// `sinksRead`, a story you've read, with nothing new since, sinks.
+  /// How high a story goes (2026-11-27): how widely and by whom it's covered, how prominently,
+  /// how fast coverage is growing, how long it has lasted, and how fresh it is.
   ///
-  /// So a story 12 outlets broke an hour ago beats one 18 outlets covered yesterday, and five
-  /// outlets in the last hour beat ten spread over the day.
-  static func importance(_ cluster: StoryCluster, outlets: Int, now: Date, sinksRead: Bool = true) -> Double {
-    let recent = Set(cluster.articles.filter { now.timeIntervalSince($0.publishedAt) < 2 * 3600 }.map(\.outlet)).count
-    let coverage = log(1 + Double(outlets)) + 0.6 * log(1 + Double(recent))
+  /// - Breadth: general news desks count whole, the specialist press half (three tech blogs on a
+  ///   phone are not the BBC, NPR and CBC on a war), with diminishing returns; a little more when
+  ///   both cover it. The server's list (`ImportanceSignals.wide`) stands in when it sees the story
+  ///   more widely than the reader's own outlets do.
+  /// - Front pages: each outlet's best place on its editors' front page (1 at the top).
+  /// - Momentum: outlets in the last 2 hours.
+  /// - Follow-ups: several pieces per outlet (up to 3) mean a story outlets keep working on.
+  /// - Staying power: still covered by 2+ outlets in the last 6 hours after 6 hours or more.
+  /// - Freshness: a 6-hour half-life from the newest article (floor 25 %).
+  /// - Apple Intelligence's 1–5 (optional, the top 20 news stories): × 0.75 to 1.25.
+  /// - With `sinksRead`, a story you've read, with nothing new since, sinks.
+  ///
+  /// `outlets` is the story's number of outlets, worked out by the caller.
+  static func importance(_ cluster: StoryCluster, outlets: Int, now: Date, sinksRead: Bool = true, ai: Bool = true) -> Double {
+    let signals = ImportanceSignals.shared
+    let articles = cluster.articles
+    let names = Set(articles.map(\.outlet))
+    let general = names.filter(signals.isGeneral).count
+    let special = names.count - general
+    var breadth = log(1 + Double(general) + 0.5 * Double(special)) + (general > 0 && special > 0 ? 0.15 : 0)
+    var front = signals.front(for: cluster)
+    if let wide = signals.wide(for: cluster) {
+      breadth = max(breadth, 0.9 * log(1 + Double(wide.general) + 0.5 * Double(wide.outlets - wide.general)))
+      front = max(front, wide.front)
+    }
+    let recent = Set(articles.filter { now.timeIntervalSince($0.publishedAt) < 2 * 3600 }.map(\.outlet)).count
+    let depth = 0.25 * log(min(Double(articles.count) / Double(max(names.count, 1)), 3))
+    let first = articles.map(\.publishedAt).min() ?? cluster.updatedAt
+    let span = cluster.updatedAt.timeIntervalSince(first) / 3600
+    let lately = Set(articles.filter { now.timeIntervalSince($0.publishedAt) < 6 * 3600 }.map(\.outlet)).count
+    let staying = span >= 6 && lately >= 2 ? 0.2 * min(span, 18) / 18 : 0
+    let coverage = breadth + 0.5 * log(1 + front) + 0.6 * log(1 + Double(recent)) + depth + staying
     let hours = max(now.timeIntervalSince(cluster.updatedAt), 0) / 3600
     let freshness = pow(0.5, hours / 6)
     var settled = false
     if sinksRead, case .settledRead = ReadLedger.status(for: cluster) { settled = true }
-    return coverage * (0.25 + 0.75 * freshness) * (settled ? 0.4 : 1)
+    let judged = ai ? signals.rating(for: cluster).map { 0.75 + 0.125 * Double($0 - 1) } ?? 1 : 1
+    return coverage * (0.25 + 0.75 * freshness) * (settled ? 0.4 : 1) * judged
+  }
+
+  /// News reaches the top with several outlets of its own, or when the server's list sees it
+  /// covered widely (a reader with few outlets).
+  static func isWidelyCovered(_ cluster: StoryCluster, outlets: Int) -> Bool {
+    outlets > 1 || ImportanceSignals.shared.wide(for: cluster) != nil
   }
 }
 

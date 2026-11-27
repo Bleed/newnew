@@ -39,6 +39,9 @@
           "url": "https://feeds.bbci.co.uk/news/health/rss.xml",
           "category": "Health"
         }
+      ],
+      "front": [
+        "https://feeds.bbci.co.uk/news/rss.xml"
       ]
     },
     {
@@ -52,7 +55,8 @@
       "feeds": [
         {
           "url": "https://feeds.bbci.co.uk/sport/rss.xml",
-          "category": "Sport"
+          "category": "Sport",
+          "front": true
         }
       ]
     },
@@ -154,6 +158,9 @@
           "url": "https://feeds.npr.org/1128/rss.xml",
           "category": "Health"
         }
+      ],
+      "front": [
+        "https://feeds.npr.org/1001/rss.xml"
       ]
     },
     {
@@ -196,6 +203,9 @@
           "category": "World",
           "kind": "video"
         }
+      ],
+      "front": [
+        "https://rss.dw.com/rdf/rss-en-top"
       ]
     },
     {
@@ -353,6 +363,9 @@
           "url": "https://abcnews.go.com/abcnews/internationalheadlines",
           "category": "World"
         }
+      ],
+      "front": [
+        "https://abcnews.go.com/abcnews/topstories"
       ]
     },
     {
@@ -413,6 +426,9 @@
           "url": "https://www.cbc.ca/webfeed/rss/rss-world",
           "category": "World"
         }
+      ],
+      "front": [
+        "https://www.cbc.ca/webfeed/rss/rss-topstories"
       ]
     },
     {
@@ -443,6 +459,9 @@
           "url": "https://www.japantimes.co.jp/feed/",
           "category": "World"
         }
+      ],
+      "front": [
+        "https://www.japantimes.co.jp/feed/topstories/"
       ]
     },
     {
@@ -471,7 +490,8 @@
       "feeds": [
         {
           "url": "https://timesofindia.indiatimes.com/rssfeedstopstories.cms",
-          "category": "World"
+          "category": "World",
+          "front": true
         }
       ]
     },
@@ -487,7 +507,8 @@
       "feeds": [
         {
           "url": "https://www.cnbc.com/id/100003114/device/rss/rss.html",
-          "category": "Business"
+          "category": "Business",
+          "front": true
         },
         {
           "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCvJJ_dzjViJCoLf5uKUTwoA",
@@ -507,7 +528,8 @@
       "feeds": [
         {
           "url": "https://feeds.content.dowjones.io/public/rss/mw_topstories",
-          "category": "Business"
+          "category": "Business",
+          "front": true
         }
       ]
     },
@@ -693,7 +715,8 @@
       "feeds": [
         {
           "url": "https://www.espn.com/espn/rss/news",
-          "category": "Sport"
+          "category": "Sport",
+          "front": true
         }
       ]
     },
@@ -1867,7 +1890,8 @@
       "feeds": [
         {
           "url": "https://www.cbssports.com/rss/headlines/",
-          "category": "Sport"
+          "category": "Sport",
+          "front": true
         }
       ]
     },

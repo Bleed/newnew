@@ -85,8 +85,10 @@ import SwiftData
       // published; those articles go once).
       let source = Self.feedURL == nil ? "sample" : "phone-1"
       if try await worker.clear(unless: source, stored: storedSource) { storedSource = source }
-      // The model loads while the feeds come in.
+      // The model loads while the feeds come in, and the ranking's front pages and wider list
+      // with them.
       Task { await worker.warmUp() }
+      let signals = Task { if Self.feedURL != nil { await ImportanceSignals.shared.refresh() } }
       var incoming = try await loadArticles(worker)
       // The reader's own feeds too.
       for custom in OutletStore.shared.customFeeds { incoming += await CustomFeedReader.articles(custom) }
@@ -97,9 +99,12 @@ import SwiftData
       lastNew = result.new
       // Articles fetched only now may have been read on another device.
       CloudSync.shared.applyReads()
+      await signals.value
       lastSync = .now
       lastError = nil
       phase = .done(stories: result.stories)
+      // With the app open, Apple Intelligence rates the top news stories (if switched on).
+      if !inStages { Task { await ImportanceSignals.shared.rateTopStories(in: context) } }
     } catch {
       lastError = error.localizedDescription
       phase = .failed

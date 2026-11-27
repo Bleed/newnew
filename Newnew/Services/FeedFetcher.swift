@@ -67,6 +67,40 @@ nonisolated enum FeedFetcher {
     return capped(deduplicated(all))
   }
 
+  // MARK: Front pages
+
+  /// Where each link sits on the chosen outlets' front pages, 0–1 (outlet → link → weight). A
+  /// feed in its editors' own order: 1 at the top, less further down (0.2 from the 13th). A
+  /// top-stories list sorted by time: being on it counts (0.6), not where. The same rule as the
+  /// server's importance list (github-scraper/scripts/importance.mjs). Feeds read for articles too
+  /// come from the URL cache, revalidated.
+  static func frontWeights(_ fronts: [(outlet: String, url: String)]) async -> [String: [String: Double]] {
+    await withTaskGroup(of: (String, [String: Double]).self) { group in
+      for front in fronts {
+        group.addTask {
+          guard let url = URL(string: front.url), let data = try? await download(url) else { return (front.outlet, [:]) }
+          let parser = FeedParser()
+          parser.limit = 30
+          let xml = XMLParser(data: data)
+          xml.delegate = parser
+          xml.parse()
+          let items = parser.items.compactMap { item in canonicalURL(item.link).map { ($0, item.date) } }
+          let dates = items.compactMap(\.1)
+          let inOrder = zip(dates, dates.dropFirst()).filter { $0 >= $1 }.count
+          let byTime = dates.count > 2 && Double(inOrder) >= 0.9 * Double(dates.count - 1)
+          var weights: [String: Double] = [:]
+          for (rank, item) in items.enumerated() {
+            weights[item.0] = max(weights[item.0] ?? 0, byTime ? 0.6 : max(0.2, 1 - Double(rank) / 15))
+          }
+          return (front.outlet, weights)
+        }
+      }
+      var out: [String: [String: Double]] = [:]
+      for await (outlet, weights) in group { out[outlet, default: [:]].merge(weights, uniquingKeysWith: max) }
+      return out
+    }
+  }
+
   // MARK: One feed
 
   static func read(_ feed: FeedSource, outlet: String) async -> [FeedArticleDTO] {

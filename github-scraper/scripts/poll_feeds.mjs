@@ -22,6 +22,7 @@ import Parser from 'rss-parser'
 import * as cheerio from 'cheerio'
 import { findStories, selectNew, cloudKitConfig, sendToCloudKit } from './alerts.mjs'
 import { outletCatalog } from './outlets.mjs'
+import { importanceList, GENERAL_CATEGORIES } from './importance.mjs'
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 const OUT_DIR = path.resolve(process.env.OUT_DIR ?? path.join(root, 'public'))
@@ -78,13 +79,18 @@ async function pollFeed(feed) {
     const items = parsed.items ?? []
     const cutoff = Date.now() - MAX_AGE_HOURS * 3600_000
     const articles = []
-    // Breaking news comes from the news feeds only.
-    for (const item of feed.kind || LIGHT_CATEGORIES.has(feed.category) ? [] : items) {
+    // Breaking news comes from the news feeds only (front pages are news too).
+    const isNews = (!feed.kind || feed.kind === 'front') && !LIGHT_CATEGORIES.has(feed.category)
+    for (const item of isNews ? items : []) {
       const article = toArticle(item, feed)
       if (article && Date.parse(article.publishedAt) >= cutoff) articles.push(article)
       if (articles.length >= PER_FEED) break
     }
-    return { feed, items: items.length, articles, ms: Date.now() - started }
+    // Front pages: each link in the editors' order, for the importance list.
+    const frontLinks = feed.kind === 'front' || feed.front
+      ? items.slice(0, 30).map(item => ({ url: canonicalURL(item.link ?? item.guid), date: Date.parse(item.isoDate ?? item.pubDate ?? item.dcDate ?? '') })).filter(l => l.url)
+      : undefined
+    return { feed, items: items.length, articles, frontLinks, ms: Date.now() - started }
   } catch (error) {
     return { feed, items: 0, articles: [], error: String(error.message ?? error), ms: Date.now() - started }
   }
@@ -175,6 +181,20 @@ async function main() {
   for (const r of failed) console.log(`  failed: ${r.feed.outlet} ${r.feed.url} (${r.error})`)
 
   await sendBreaking(articles)
+  await writeImportance(articles, results, feeds)
+}
+
+/** The day's stories across every outlet, for each iPhone's ranking (see importance.mjs). A
+ * failure here never stops the rest publishing. */
+async function writeImportance(articles, results, feeds) {
+  try {
+    const general = new Set(feeds.filter(f => GENERAL_CATEGORIES.has(f.category)).map(f => f.outlet))
+    const list = importanceList(articles, results, general)
+    await writeFile(path.join(OUT_DIR, 'importance.json'), JSON.stringify(list))
+    console.log(`importance: ${list.stories.length} stories; top: ${list.stories.slice(0, 3).map(s => `${s.keywords.slice(0, 3).join(', ')} (${s.outlets}, front ${s.front})`).join(' · ')}`)
+  } catch (error) {
+    console.error(`Importance list failed: ${error.message}`)
+  }
 }
 
 /** Breaking-news pushes (see alerts.mjs). A failure here never stops the outlet list publishing. */

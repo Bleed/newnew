@@ -40,7 +40,7 @@ import SwiftData
   private var isSetUp: Bool { UserDefaults.standard.bool(forKey: Self.onboardedKey) }
 
   /// Kept as they are on both devices.
-  static let settingKeys = ["topLook", "readStories", "newsWindowHours"]
+  static let settingKeys = ["topLook", "readStories", "newsWindowHours", "rankWithAI"]
   static let chosenKey = "outlets.chosen"
   static let customKey = "outlets.custom"
   static let onboardedKey = "outlets.onboarded"
