@@ -253,10 +253,12 @@ headlines score ≥ 0.89 raw, so everything would merge. What the code does inst
   0.2 by the 13th; 0.6 for any place on a top-stories list sorted by time); + 0.6·log(1 + outlets
   in the last 2 h); + 0.25·log(articles per outlet, ≤ 3); + up to 0.2 for staying power (≥ 6 h
   and 2+ outlets in the last 6 h); times freshness (6 h half-life, floor 25 %), × 0.4 once read
-  with nothing new, × 0.75–1.25 for Apple Intelligence's 1–5 when on. One order for all
+  with nothing new, × 0.6–1.5 for Apple Intelligence's 1–5 when on. One order for all
   stories, followed or not (a followed story only keeps its topic label); "In brief" is newest
   first. News reaches the top (and the Top 10) with 2+ own outlets or a server-list match
-  (`isWidelyCovered`).
+  (`isWidelyCovered`). On All, breaking news and then the most important stories, 3 in all
+  (`FeedSections.leadCount`), lead before the pillars take turns (2026-11-27: with the pillars
+  taking turns from the first card, the better ranking hardly showed).
 - Front pages: feeds.json entries with `"kind": "front"` (BBC News top stories, ABC News, CBC,
   DW, NPR, The Japan Times) go to `outlets.json` as the outlet's `front` (older builds never see
   them as feeds), and `"front": true` marks feeds already listed in the editors' order (CNBC,
@@ -275,10 +277,16 @@ headlines score ≥ 0.89 raw, so everything would merge. What the code does inst
   climbed). Measured on the live feed with 5 outlets: Zelensky's Trump–Putin remark (1 outlet
   here, 8 desks there) went from 9th to 1st.
 - Apple Intelligence rates the top 20 news stories 1–5 after a sync with the app open
-  (`ImportanceSignals.rateTopStories`, `IntelligenceService.importance`; re-rated when coverage
-  grows by half; noAI outlets left out), when Settings › Ranking › "Rank with Apple
-  Intelligence" (`rankWithAI`, on by default, synced through iCloud) is on. Not testable in the
-  Simulator.
+  (`ImportanceSignals.rateTopStories`, `IntelligenceService.importance`; kept 3 h unless coverage
+  grows by half; one line per story from an outlet that allows AI), when Settings › Ranking ›
+  "Rank with Apple Intelligence" (`rankWithAI`, on by default, synced through iCloud) is on; a
+  line under the switch says how many are rated and when (`RankingStatus`). The model answers
+  two plain questions, the story's kind (war … sport, `StoryKind`) and how far its consequences
+  reach (`StoryReach`), and the app turns them into 1–5 (`GeneratedStoryTraits.importance`).
+  Tried first, 2026-11-27 in the Simulator (Apple Intelligence runs there on this Mac): a direct
+  1–5 gave nearly every story a 4; comparing 20 at once put a migrant-boat probe above Spain's
+  election. Typed answers are refused for hard news even with the permissive guardrails, so it
+  falls back to plain text ("KIND: … REACH: …"), parsed; 16 of 20 rated, about 4 declined.
 - Feeds can be `"kind": "video"` (YouTube channel feed: `videoID`, HD thumbnail, Shorts
   skipped), `"podcast"` (`audioURL`, `audioSeconds`, no picture) or `"chart"` (`isChart`: shown
   whole on white, kept 14 days). Cards get "Listen · n min" (AudioPlayer, background audio, Lock
@@ -385,7 +393,7 @@ headlines score ≥ 0.89 raw, so everything would merge. What the code does inst
      alerted in the last day (`breaking.alertedLinks`). A push whose story this iPhone doesn't
      have becomes a short label from its words (`IntelligenceService.alertTopic`: every word
      kept, ≤ 6 words, no verb), else stays as sent. Rewriting works on devices (seen 2026-11-18);
-     the Simulator can't run CloudKit pushes or Apple Intelligence.
+     the Simulator can't run CloudKit pushes (Apple Intelligence does run there on this Mac, seen 2026-11-27).
 - Push is on (set up 2026-10-24): container iCloud.com.svein.newnew (team W533Y4V578), the app
   builds with Newnew/App/Newnew-CloudKit.entitlements; `Breaking` (headline String, url String,
   outlets Int64) is deployed to Production. The scraper signs with a Production

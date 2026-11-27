@@ -43,15 +43,24 @@ nonisolated struct ImportanceList: Codable, Sendable {
 
   struct Rating: Codable, Sendable {
     var score: Int
-    /// The story's outlets when rated: rated again once coverage has grown by half.
+    /// The story's outlets when rated.
     var outlets: Int
     var at: Date
+  }
+
+  /// The last time Apple Intelligence rated: when, how many stories it was asked about, and how
+  /// many it rated. Shown under the switch in Settings.
+  struct Run: Codable, Sendable {
+    var at: Date
+    var asked: Int
+    var rated: Int
   }
 
   private struct Stored: Codable {
     var fronts: [String: [String: Double]]
     var list: ImportanceList?
     var ratings: [String: Rating]
+    var lastRun: Run?
   }
 
   /// Outlet → link → how high it sits on that outlet's front page (0–1).
@@ -61,6 +70,7 @@ nonisolated struct ImportanceList: Codable, Sendable {
   private(set) var ratings: [String: Rating] = [:]
   /// Apple Intelligence is rating stories now.
   private(set) var isRating = false
+  private(set) var lastRun: Run?
   /// Bumped when ranking with Apple Intelligence is switched, so the feed re-ranks.
   private var switched = 0
 
@@ -89,6 +99,7 @@ nonisolated struct ImportanceList: Codable, Sendable {
       fronts = stored.fronts
       list = stored.list
       ratings = stored.ratings
+      lastRun = stored.lastRun
       reindex()
     }
   }
@@ -160,6 +171,9 @@ nonisolated struct ImportanceList: Codable, Sendable {
     return (found, strength)
   }
 
+  /// How many of the stories now shown Apple Intelligence has rated.
+  var ratedNow: Int { ratings.count }
+
   /// Apple Intelligence's rating, when ranking with it is on.
   func rating(for cluster: StoryCluster) -> Int? {
     _ = switched
@@ -190,9 +204,8 @@ nonisolated struct ImportanceList: Codable, Sendable {
     return try? decoder.decode(ImportanceList.self, from: data)
   }
 
-  /// Apple Intelligence rates the top news stories it hasn't rated yet, or whose coverage has
-  /// grown by half since. Runs after a sync with the app open, one story at a time; the ranking
-  /// takes the ratings when all are in.
+  /// Apple Intelligence rates today's top 20 news stories, after a sync with the app open, one
+  /// short call each (`IntelligenceService.importance`).
   func rateTopStories(in context: ModelContext) async {
     guard Self.ranksWithAI, !isRating else { return }
     IntelligenceService.refreshAvailability()
@@ -205,23 +218,33 @@ nonisolated struct ImportanceList: Codable, Sendable {
       now.timeIntervalSince($0.updatedAt) < window && !$0.isMuted && !$0.leadIsChart && $0.storedPillar.isHardNews
     }
     prepare(clusters)
+    // Today's top news stories by coverage, each as one line from an outlet that allows AI use.
     let candidates = clusters
       .map { ($0, Set($0.articles.map(\.outlet)).count) }
-      .filter { $0.1 >= 2 }
+      .filter { FeedSections.isWidelyCovered($0.0, outlets: $0.1) }
       .map { ($0.0, $0.1, FeedSections.importance($0.0, outlets: $0.1, now: now, sinksRead: false, ai: false)) }
       .sorted { $0.2 > $1.2 }
+      .compactMap { cluster, outlets, _ -> (StoryCluster, Int, String)? in
+        guard let lead = cluster.sortedArticles.first(where: { OutletRules.allowsAI($0.outlet) && !$0.isMedia }) else { return nil }
+        let snippet = FeedFetcher.truncate(IntelligenceService.cleanHTML(lead.snippet), 90)
+        return (cluster, outlets, snippet.isEmpty ? lead.title : "\(lead.title). \(snippet)")
+      }
       .prefix(Self.rated)
-    var rated = ratings
-    for (cluster, outlets, _) in candidates {
-      if let known = rated[cluster.id.uuidString], Double(outlets) < Double(known.outlets) * 1.5 { continue }
-      let sources = cluster.sortedArticles.filter { OutletRules.allowsAI($0.outlet) && !$0.isMedia }
-        .prefix(6).map { IntelligenceService.Source(outlet: $0.outlet, title: $0.title, snippet: $0.snippet) }
-      guard !sources.isEmpty, let score = await IntelligenceService.importance(of: Array(sources)) else { continue }
-      rated[cluster.id.uuidString] = Rating(score: score, outlets: outlets, at: .now)
+    var rated: [String: Rating] = [:]
+    var asked = 0
+    for (cluster, outlets, line) in candidates {
+      // Rated in the last 3 hours, and coverage hasn't grown by half since: kept.
+      if let known = ratings[cluster.id.uuidString], now.timeIntervalSince(known.at) < 3 * 3600,
+        Double(outlets) < Double(known.outlets) * 1.5 { continue }
+      asked += 1
+      if let score = await IntelligenceService.importance(of: line) {
+        rated[cluster.id.uuidString] = Rating(score: score, outlets: outlets, at: .now)
+      }
     }
-    // Stories gone, and ratings older than three days, are let go.
+    if asked > 0 { lastRun = Run(at: .now, asked: asked, rated: rated.count) }
+    // A story out of today's top 20 keeps its rating a day.
     let ids = Set(clusters.map(\.id.uuidString))
-    ratings = rated.filter { ids.contains($0.key) && now.timeIntervalSince($0.value.at) < 3 * 24 * 3600 }
+    ratings = ratings.filter { ids.contains($0.key) && now.timeIntervalSince($0.value.at) < 24 * 3600 }.merging(rated) { $1 }
     save()
   }
 
@@ -237,7 +260,7 @@ nonisolated struct ImportanceList: Codable, Sendable {
   }
 
   private func save() {
-    let stored = Stored(fronts: fronts, list: list, ratings: ratings)
+    let stored = Stored(fronts: fronts, list: list, ratings: ratings, lastRun: lastRun)
     guard let data = try? Self.encoder.encode(stored) else { return }
     try? FileManager.default.createDirectory(at: .applicationSupportDirectory, withIntermediateDirectories: true)
     try? data.write(to: Self.fileURL, options: .atomic)

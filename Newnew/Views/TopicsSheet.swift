@@ -315,7 +315,7 @@ struct RankingSettings: View {
         VStack(alignment: .leading, spacing: 3) {
           Text("Rank with Apple Intelligence").font(.body.weight(.medium))
           Text(available
-            ? "After each refresh, Apple Intelligence on this \(UIDevice.current.model) judges how much the top news stories matter, which moves them up or down a little. Without it, stories are ranked by how widely and how prominently they're covered."
+            ? "After each refresh, Apple Intelligence on this \(UIDevice.current.model) judges how much the top news stories matter and moves them up or down. Without it, stories are ranked by how widely and how prominently they're covered."
             : "Needs Apple Intelligence. Stories are ranked by how widely and how prominently they're covered.")
             .font(.footnote)
             .tileSecondary()
@@ -326,7 +326,33 @@ struct RankingSettings: View {
       .disabled(!available)
       .padding(14)
       .tile(.plain, radius: 16)
+      if available && rankWithAI { RankingStatus() }
     }
+  }
+}
+
+/// Whether Apple Intelligence has rated: "Rating the top stories…", "Rated 14 stories · 4 min
+/// ago", or why not.
+struct RankingStatus: View {
+  var body: some View {
+    let signals = ImportanceSignals.shared
+    Group {
+      if signals.isRating {
+        Text("Rating the top stories…")
+      } else if let run = signals.lastRun {
+        if run.rated == 0 {
+          Text("Apple Intelligence declined the latest stories, \(run.at.formatted(.relative(presentation: .named))). They're ranked by coverage.")
+        } else {
+          Text("\(signals.ratedNow) top \(signals.ratedNow == 1 ? "story" : "stories") rated, the latest \(run.at.formatted(.relative(presentation: .named))).")
+        }
+      } else {
+        Text("Not rated yet: it runs after the next refresh.")
+      }
+    }
+    .font(.footnote)
+    .foregroundStyle(Swiss.muted)
+    .fixedSize(horizontal: false, vertical: true)
+    .padding(.horizontal, 14)
   }
 }
 

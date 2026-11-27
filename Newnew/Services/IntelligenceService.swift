@@ -423,33 +423,41 @@ enum IntelligenceService {
 
   // MARK: Ranking
 
-  /// How important a news story is for a general reader, 1–5, from its outlets' headlines: an
-  /// editor's judgement of consequence and reach, which counting outlets can't give. The second
-  /// use that isn't a tap (2026-11-27): the top 20 news stories after a sync, each once, and only
-  /// while ranking with Apple Intelligence is on (`ImportanceSignals.ranksWithAI`). Nil without
-  /// the model or when it declines.
-  static func importance(of sources: [Source]) async -> Int? {
+  /// How much a news story matters for a general reader, 1–5, worked out from two plain
+  /// questions the model answers about it: what kind of story it is, and how far its
+  /// consequences reach. Asked for a 1–5 directly, the model gave nearly every story a 4; asked to
+  /// compare 20 at once, it picked a migrant-boat probe over an election (2026-11-27). The
+  /// second use that isn't a tap: the top 20 news stories after a sync, one short call each,
+  /// while ranking with Apple Intelligence is on (`ImportanceSignals.ranksWithAI`). `story` is
+  /// one line from an outlet that allows AI use. Nil without the model or when it declines.
+  static func importance(of story: String) async -> Int? {
     #if canImport(FoundationModels)
-      let sources = sources.filter { OutletRules.allowsAI($0.outlet) }
-      guard isAvailable, !sources.isEmpty else { return nil }
-      let instructions = """
-        You are a front-page news editor. Rate how important a news story is for a general reader \
-        today, from 1 to 5, by its consequences and how many people it affects, not by how \
-        dramatic or popular it sounds. 1: minor (a celebrity, a sports result, a local incident, a \
-        product, a routine market move). 2: of interest to some. 3: notable national news. 4: major \
-        (affects a country, a big market or many lives). 5: historic or affecting millions (war, a \
-        disaster with many deaths, a national election, a decision changing many lives).
-        """
-      let prompt = "Headlines about one story:\n" + sources.prefix(6).map { "- \($0.title). \(cleanHTML($0.snippet))" }.joined(separator: "\n")
-      if let response = try? await LanguageModelSession(instructions: instructions).respond(to: prompt, generating: GeneratedImportance.self) {
-        return min(max(response.content.importance, 1), 5)
+      guard isAvailable else { return nil }
+      let instructions = "You classify news stories for a front-page editor. Answer about the story as reported."
+      let prompt = "Story: \(story)"
+      if let response = try? await LanguageModelSession(instructions: instructions).respond(to: prompt, generating: GeneratedStoryTraits.self) {
+        return response.content.importance
       }
-      // Hard news trips the default guardrails (war, attacks): the permissive ones, as a digit.
+      // Hard news trips the guardrails even with the permissive ones when the answer is typed:
+      // the same two questions in plain text, parsed.
+      let kinds = StoryKind.allCases.map { "\($0)" }
+      let reaches = StoryReach.allCases.map { "\($0)" }
+      let plain = prompt + """
+
+        Answer in two lines only:
+        KIND: one of \(kinds.joined(separator: ", "))
+        REACH: one of \(reaches.joined(separator: ", ")) (how far its consequences reach)
+        """
       let model = SystemLanguageModel(guardrails: .permissiveContentTransformations)
-      if let response = try? await LanguageModelSession(model: model, instructions: instructions + " Answer with the digit only.").respond(to: prompt),
-        let digit = response.content.first(where: { ("1"..."5").contains(String($0)) })
-      {
-        return Int(String(digit))
+      if let response = try? await LanguageModelSession(model: model, instructions: instructions).respond(to: plain) {
+        let text = response.content.lowercased()
+        func pick<T>(_ label: String, _ all: [T]) -> T? {
+          let line = text.split(whereSeparator: \.isNewline).first { $0.contains(label) }.map(String.init) ?? text
+          return all.first { line.contains("\($0)") }
+        }
+        if let kind = pick("kind", StoryKind.allCases), let reach = pick("reach", StoryReach.allCases) {
+          return GeneratedStoryTraits(kind: kind, reach: reach).importance
+        }
       }
     #endif
     return nil
@@ -538,8 +546,45 @@ enum IntelligenceService {
   }
 
   @Generable
-  struct GeneratedImportance {
-    @Guide(description: "How important the story is for a general reader, 1 (minor) to 5 (historic).", .range(1...5))
-    var importance: Int
+  struct GeneratedStoryTraits {
+    @Guide(description: "What the story is mainly about.")
+    var kind: StoryKind
+    @Guide(description: "How far the consequences of what happened reach.")
+    var reach: StoryReach
+
+    /// War 5 … sport, entertainment and lifestyle 1; then a step up for consequences reaching
+    /// the world, down for a city or a few people.
+    var importance: Int {
+      let base: Double = switch kind {
+      case .war: 4.5
+      case .disaster: 4
+      case .election, .government: 3.5
+      case .economy, .epidemic: 3.5
+      case .court: 3
+      case .crime: 2.5
+      case .science: 2.5
+      case .company: 2
+      case .sport, .entertainment, .lifestyle: 1
+      case .human: 1.5
+      }
+      let step: Double = switch reach {
+      case .world: 1
+      case .country: 0.5
+      case .region: 0
+      case .city: -0.5
+      case .few: -1
+      }
+      return Int(min(max((base + step).rounded(), 1), 5))
+    }
+  }
+
+  @Generable
+  enum StoryKind: CaseIterable {
+    case war, disaster, election, government, economy, epidemic, court, crime, science, company, sport, entertainment, lifestyle, human
+  }
+
+  @Generable
+  enum StoryReach: CaseIterable {
+    case world, country, region, city, few
   }
 #endif

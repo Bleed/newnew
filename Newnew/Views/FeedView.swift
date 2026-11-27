@@ -1453,8 +1453,12 @@ struct FeedSections {
       let queues = Dictionary(grouping: top) { pillars[$0.id] ?? .briefing }.mapValues { $0.sorted(by: byImportance) }
       // Breaking news leads, whatever the mix.
       let breaking = ((queues[.briefing] ?? []) + (queues[.business] ?? [])).filter(Alerts.isBreaking)
-      let breakingIDs = Set(breaking.map(\.id))
-      wide = breaking + Self.balanced(queues.mapValues { $0.filter { !breakingIDs.contains($0.id) } })
+      // Then the biggest stories whatever their pillar, three in all (2026-11-27: with the pillars
+      // taking turns from the first card, a better ranking hardly showed); then the pillars take
+      // turns.
+      let lead = breaking + Array(top.filter { !Alerts.isBreaking($0) }.sorted(by: byImportance).prefix(max(Self.leadCount - breaking.count, 0)))
+      let leadIDs = Set(lead.map(\.id))
+      wide = lead + Self.balanced(queues.mapValues { $0.filter { !leadIDs.contains($0.id) } })
       let shown = Set(wide.map(\.id))
       brief = visible.filter { !shown.contains($0.id) }.sorted(by: newestFirst)
     case .pillar(let pillar) where !pillar.isHardNews:
@@ -1469,6 +1473,9 @@ struct FeedSections {
       brief = visible.filter { !covered.contains($0.id) }.sorted(by: newestFirst)
     }
   }
+
+  /// How many stories lead All by importance alone, before the pillars take turns.
+  static let leadCount = 3
 
   /// The pillars interleaved by share (smooth weighted round-robin), each queue most important
   /// first: Briefing, Tech & Gear, Fashion & Style, Entertainment, Gaming, Lifestyle & Food, and
@@ -1502,7 +1509,7 @@ struct FeedSections {
   /// - Follow-ups: several pieces per outlet (up to 3) mean a story outlets keep working on.
   /// - Staying power: still covered by 2+ outlets in the last 6 hours after 6 hours or more.
   /// - Freshness: a 6-hour half-life from the newest article (floor 25 %).
-  /// - Apple Intelligence's 1–5 (optional, the top 20 news stories): × 0.75 to 1.25.
+  /// - Apple Intelligence's 1–5 (optional, the top 20 news stories): × 0.6 to 1.5.
   /// - With `sinksRead`, a story you've read, with nothing new since, sinks.
   ///
   /// `outlets` is the story's number of outlets, worked out by the caller.
@@ -1529,7 +1536,7 @@ struct FeedSections {
     let freshness = pow(0.5, hours / 6)
     var settled = false
     if sinksRead, case .settledRead = ReadLedger.status(for: cluster) { settled = true }
-    let judged = ai ? signals.rating(for: cluster).map { 0.75 + 0.125 * Double($0 - 1) } ?? 1 : 1
+    let judged = ai ? signals.rating(for: cluster).map { 0.6 + 0.225 * Double($0 - 1) } ?? 1 : 1
     return coverage * (0.25 + 0.75 * freshness) * (settled ? 0.4 : 1) * judged
   }
 
