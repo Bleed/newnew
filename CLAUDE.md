@@ -39,6 +39,19 @@ or setting changed in Xcode is lost at the next `xcodegen generate` (which `rele
 Builds 27 and 28 were archived from Xcode on 2026-10-25; bump past 28. Internal TestFlight
 group "Team" gets every upload automatically. The icon must stay opaque (no alpha channel).
 
+## newnew+ (private build)
+
+A second target, `NewnewPlus` ("newnew+", `com.svein.newnew.plus`, iOS 27), for the owner only:
+never on the App Store (Xcode or internal TestFlight). It compiles the same `Newnew/` files
+(minus `App/NewnewApp.swift`) plus `Plus/`, with the condition `PLUS`; differences sit in short
+`#if PLUS` blocks (`OutletRules`, the pager's story page) and the public build compiles the
+`#else` branch unchanged. Its story page reads every outlet's full text (`ArticleExtractor`,
+the owner's own logins through a sign-in web view, never paywall tricks) and Apple
+Intelligence writes one cited story (`StoryWriter`: Private Cloud Compute first, which needs
+the `com.apple.developer.private-cloud-compute` entitlement or the app crashes; else the
+device model with permissive guardrails; `-plus.deviceOnly YES` forces the device). Plan:
+docs/desk-plan.md. Build: `xcodebuild -scheme NewnewPlus`.
+
 ## Layout
 
 | Path | What |

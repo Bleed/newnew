@@ -896,8 +896,14 @@ struct StoryPagerView: View {
         }
         .id("end")
       } else {
-        StoryDetailView(cluster: currentCluster)
-          .id(currentCluster.id)
+        #if PLUS
+          // newnew+: the story written from every outlet's full text (Plus/Views).
+          PlusStoryView(cluster: currentCluster)
+            .id(currentCluster.id)
+        #else
+          StoryDetailView(cluster: currentCluster)
+            .id(currentCluster.id)
+        #endif
       }
     }
       .offset(x: transitionOffset + liveDragOffset)

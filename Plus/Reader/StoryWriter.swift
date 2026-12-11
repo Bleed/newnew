@@ -1,0 +1,414 @@
+import Foundation
+import Observation
+
+#if canImport(FoundationModels)
+  import FoundationModels
+#endif
+
+/// One story written as one article from every outlet's full text, with numbered citations
+/// ("… said on Tuesday [2][4]"), its key points, a timeline and where the outlets disagree.
+/// Kept on disk per story and source count (`PlusCache`).
+nonisolated struct WrittenStory: Codable, Sendable, Equatable {
+  struct Source: Codable, Sendable, Equatable, Identifiable, Hashable {
+    var number: Int
+    var outlet: String
+    var title: String
+    var url: String
+    /// Written from the whole article, not only its headline and snippet.
+    var isFull: Bool
+    var id: Int { number }
+  }
+
+  struct Moment: Codable, Sendable, Equatable, Hashable {
+    var when: String
+    var what: String
+  }
+
+  enum Engine: String, Codable, Sendable {
+    /// Apple's larger model on Private Cloud Compute (iOS 27): every article whole, reasoning on.
+    case cloud
+    /// The model on this iPhone: each article boiled down to its facts first (small context).
+    case device
+
+    var label: String {
+      switch self {
+      case .cloud: "Apple Intelligence · Private Cloud Compute"
+      case .device: "Apple Intelligence · on this iPhone"
+      }
+    }
+  }
+
+  var headline: String
+  var dek: String?
+  /// Paragraphs with their citations inline: "[2]", "[1][3]".
+  var paragraphs: [String]
+  var keyPoints: [String]
+  var timeline: [Moment]
+  var disagreements: [String]
+  var sources: [Source]
+  var engine: Engine
+  var createdAt: Date
+  /// Why the cloud model wasn't used, when it wasn't (quota, network).
+  var note: String?
+}
+
+/// Reads a story's articles (`ArticleExtractor`) and has Apple Intelligence write it up.
+@MainActor @Observable final class StoryWriter {
+  enum Phase: Equatable {
+    case idle
+    case reading(done: Int, of: Int)
+    case writing(WrittenStory.Engine)
+    case done
+    case failed(String)
+  }
+
+  private(set) var phase: Phase = .idle
+  /// Each source's article by its link, as it arrives.
+  private(set) var articles: [String: ExtractedArticle] = [:]
+  private(set) var failures: Set<String> = []
+  private(set) var story: WrittenStory?
+  /// The articles written from, numbered as cited.
+  private(set) var sources: [ArticleItem] = []
+
+  /// Written articles, at most this many outlets: enough for every side, small enough to read.
+  static let maxSources = 8
+
+  var isWorking: Bool {
+    switch phase {
+    case .reading, .writing: true
+    default: false
+    }
+  }
+
+  static func storyKey(_ cluster: StoryCluster, count: Int) -> String { "\(cluster.id.uuidString)-\(count)" }
+
+  /// One article per outlet, newest first, written pieces only (videos and episodes have
+  /// their own place).
+  static func pickSources(_ cluster: StoryCluster) -> [ArticleItem] {
+    var seen = Set<String>()
+    return cluster.sortedArticles.filter { !$0.isMedia && seen.insert($0.outlet).inserted }.prefix(maxSources).map { $0 }
+  }
+
+  func run(_ cluster: StoryCluster, rewrite: Bool = false) async {
+    let picked = Self.pickSources(cluster)
+    sources = picked
+    guard !picked.isEmpty else {
+      phase = .failed("This story has no written articles.")
+      return
+    }
+    let key = Self.storyKey(cluster, count: picked.count)
+    if !rewrite, let cached: WrittenStory = PlusCache.load(.stories, key: key) { story = cached }
+
+    // Every article, in parallel; each shows as it arrives.
+    phase = .reading(done: 0, of: picked.count)
+    let links = picked.compactMap { URL(string: $0.url) }
+    await withTaskGroup(of: (String, ExtractedArticle?).self) { group in
+      for url in links {
+        group.addTask { (url.absoluteString, try? await ArticleExtractor.article(at: url, refresh: rewrite)) }
+      }
+      var done = 0
+      for await (link, article) in group {
+        done += 1
+        if let article { articles[link] = article } else { failures.insert(link) }
+        phase = .reading(done: done, of: picked.count)
+      }
+    }
+
+    if story != nil, !rewrite {
+      phase = .done
+      return
+    }
+    guard IntelligenceService.isAvailable || StoryAI.cloudAvailable else {
+      phase = .failed(IntelligenceService.unavailableReason)
+      return
+    }
+    let inputs = picked.enumerated().map { index, item in
+      let article = articles[item.url]
+      let full = article?.isFull == true
+      return StoryAI.SourceText(
+        number: index + 1, outlet: item.outlet, title: item.title,
+        text: full ? article!.text : item.snippet, isFull: full
+      )
+    }
+    phase = .writing(StoryAI.cloudAvailable ? .cloud : .device)
+    do {
+      var written = try await StoryAI.write(inputs) { [weak self] engine in self?.phase = .writing(engine) }
+      written.sources = picked.enumerated().map { index, item in
+        WrittenStory.Source(number: index + 1, outlet: item.outlet, title: item.title, url: item.url, isFull: inputs[index].isFull)
+      }
+      PlusCache.save(written, .stories, key: key)
+      story = written
+      phase = .done
+    } catch {
+      phase = story == nil ? .failed(StoryAI.describe(error)) : .done
+    }
+  }
+
+  func article(for item: ArticleItem) -> ExtractedArticle? { articles[item.url] }
+}
+
+/// The writing itself, Apple Intelligence only (no paid APIs): the Private Cloud Compute model
+/// when this iPhone can use it, else the model on the device.
+nonisolated enum StoryAI {
+  struct SourceText: Sendable {
+    var number: Int
+    var outlet: String
+    var title: String
+    var text: String
+    var isFull: Bool
+  }
+
+  enum Failure: LocalizedError {
+    case empty
+    var errorDescription: String? { "Apple Intelligence didn't write anything for this story." }
+  }
+
+  /// `plus.deviceOnly` (UserDefaults, or `-plus.deviceOnly YES` at launch): never the cloud model.
+  static var cloudAvailable: Bool {
+    #if canImport(FoundationModels)
+      !UserDefaults.standard.bool(forKey: "plus.deviceOnly") && PrivateCloudComputeLanguageModel().isAvailable
+    #else
+      false
+    #endif
+  }
+
+  static func describe(_ error: Error) -> String {
+    #if canImport(FoundationModels)
+      if let error = error as? LanguageModelError {
+        switch error {
+        case .guardrailViolation, .refusal: return "Apple Intelligence declined to write this story."
+        case .contextSizeExceeded: return "The articles were too long for Apple Intelligence."
+        case .rateLimited: return "Apple Intelligence is busy; try again in a moment."
+        default: break
+        }
+      }
+      if let error = error as? PrivateCloudComputeLanguageModel.Error {
+        switch error {
+        case .quotaLimitReached: return "Private Cloud Compute's limit is reached for now."
+        case .networkFailure: return "Private Cloud Compute couldn't be reached."
+        default: return error.errorDescription ?? "Private Cloud Compute isn't available."
+        }
+      }
+      if let error = error as? LanguageModelSession.GenerationError {
+        switch error {
+        case .guardrailViolation, .refusal: return "Apple Intelligence declined to write this story."
+        case .exceededContextWindowSize: return "The articles were too long for Apple Intelligence."
+        default: break
+        }
+      }
+    #endif
+    return (error as? LocalizedError)?.errorDescription ?? "Apple Intelligence couldn't write this story."
+  }
+
+  static let instructions = """
+    You are the editor of a private news digest. From the numbered articles you are given, write \
+    one clear, neutral news article that brings together what they report. Use only facts from \
+    the articles; never add your own. After each sentence, cite the numbers of the articles it \
+    comes from in square brackets, like [2] or [1][3]. Say who said what. When outlets give \
+    different numbers, causes or accounts, say so and cite each. Lead with the newest and most \
+    important fact. Write in the language most of the articles use.
+    """
+
+  static let format = """
+    Answer in exactly this format, with these labels and nothing before them:
+    HEADLINE: a plain, factual headline, at most 12 words
+    DEK: one sentence on why it matters
+    ARTICLE:
+    4 to 8 paragraphs, separated by blank lines, every sentence cited
+    KEY POINTS:
+    - 3 to 6 points, each cited
+    TIMELINE:
+    - when | what happened [n] (the time as the articles give it; never add a year they don't)
+    DISAGREE:
+    - where the outlets differ, each side cited; write "- none" if they agree
+    """
+
+  /// Writes the story; `progress` hears which model is writing (the cloud one can hand over).
+  static func write(_ sources: [SourceText], progress: @MainActor @escaping (WrittenStory.Engine) -> Void) async throws -> WrittenStory {
+    #if canImport(FoundationModels)
+      var note: String?
+      if cloudAvailable {
+        do {
+          return try await writeInCloud(sources)
+        } catch {
+          // Declined (the cloud model has no permissive guardrails, and war and crime trip it),
+          // over quota or offline: the device's own permissive pass may still write it.
+          note = describe(error).replacingOccurrences(of: "Apple Intelligence", with: "Private Cloud Compute")
+        }
+        await progress(.device)
+      }
+      var story = try await writeOnDevice(sources)
+      story.note = note
+      return story
+    #else
+      throw Failure.empty
+    #endif
+  }
+
+  #if canImport(FoundationModels)
+    /// Private Cloud Compute: every article whole (as much as its context holds), one pass,
+    /// with the model reasoning before it writes.
+    static func writeInCloud(_ sources: [SourceText]) async throws -> WrittenStory {
+      let model = PrivateCloudComputeLanguageModel()
+      let tokens = (try? await model.contextSize) ?? 32_000
+      // About 3.5 characters a token; room kept for the instructions, the reasoning and the answer.
+      let budget = max(8_000, Int(Double(tokens - 6_000) * 3.5))
+      let share = min(24_000, budget / max(sources.count, 1))
+      let prompt = sources.map { source in
+        "[\(source.number)] \(source.outlet): \(source.title)\n\(String(source.text.prefix(share)))"
+      }.joined(separator: "\n\n") + "\n\n" + format
+      let session = LanguageModelSession(model: model, instructions: instructions)
+      let response = try await session.respond(to: prompt, contextOptions: ContextOptions(reasoningLevel: .moderate))
+      guard var story = parse(response.content, count: sources.count) else { throw Failure.empty }
+      story.engine = .cloud
+      return story
+    }
+
+    /// The device model's context is small: each article is boiled down to its facts first, then
+    /// the story is written from those. Permissive guardrails: the default ones refuse much
+    /// hard news (see Rule 3 in CLAUDE.md).
+    static func writeOnDevice(_ sources: [SourceText]) async throws -> WrittenStory {
+      let model = SystemLanguageModel(guardrails: .permissiveContentTransformations)
+      var facts: [String] = []
+      for source in sources {
+        guard source.isFull else {
+          facts.append("[\(source.number)] \(source.outlet): \(source.title). \(source.text)")
+          continue
+        }
+        var length = 6_000
+        var found: String?
+        while found == nil, length >= 1_500 {
+          let session = LanguageModelSession(model: model, instructions: """
+            You list the facts in one news article: names, numbers, places, dates, and quotes \
+            with who said them. Short lines, no opinions.
+            """)
+          do {
+            let response = try await session.respond(to: """
+              Article: \(source.title)
+              \(source.text.prefix(length))
+
+              List its 4 to 6 most important facts, one per line, each starting with "- ".
+              """)
+            found = response.content
+          } catch LanguageModelSession.GenerationError.exceededContextWindowSize {
+            length /= 2
+          } catch {
+            break
+          }
+        }
+        let lines = (found ?? "- \(source.title)").components(separatedBy: .newlines)
+          .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "-•* ").union(.whitespaces)) }.filter { !$0.isEmpty }
+        facts.append("[\(source.number)] \(source.outlet): \(source.title)\n" + lines.prefix(6).map { "- \($0)" }.joined(separator: "\n"))
+      }
+      let session = LanguageModelSession(model: model, instructions: instructions)
+      let response = try await session.respond(to: "Notes on each article (not to be copied; write the article from them):\n\n" + facts.joined(separator: "\n\n") + "\n\n" + format)
+      guard var story = parse(response.content, count: sources.count) else { throw Failure.empty }
+      // The small model can copy its notes' heading ("The Independent: <headline> [2]") into the article.
+      story.paragraphs = story.paragraphs.compactMap { paragraph in
+        var text = paragraph
+        for source in sources {
+          for heading in ["\(source.outlet): \(source.title) [\(source.number)]", "\(source.outlet): \(source.title)"]
+          where text.hasPrefix(heading) {
+            text = String(text.dropFirst(heading.count)).trimmingCharacters(in: .whitespaces)
+          }
+        }
+        return text.isEmpty ? nil : text
+      }
+      story.engine = .device
+      return story
+    }
+  #endif
+
+  // MARK: Parsing
+
+  /// The labelled answer as a story; citations to articles that don't exist are dropped.
+  static func parse(_ raw: String, count: Int) -> WrittenStory? {
+    enum Section { case none, article, points, timeline, disagree }
+    var headline = "", dek: String?
+    var paragraphs: [String] = [], points: [String] = [], timeline: [WrittenStory.Moment] = [], disagree: [String] = []
+    var section = Section.none
+    var paragraph: [String] = []
+    var articleLines = 0
+
+    func flush() {
+      let text = paragraph.joined(separator: " ")
+        .replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
+        .trimmingCharacters(in: .whitespaces)
+      if !text.isEmpty { paragraphs.append(validCitations(text, count: count)) }
+      paragraph = []
+    }
+    /// The small model sometimes starts a line "[1] The Guardian reported…": the number goes to the end.
+    func sentence(_ line: String) -> String {
+      var text = line.trimmingCharacters(in: .whitespaces)
+      if let match = text.firstMatch(of: /^\[(\d+)\]\s+/) {
+        text = String(text[match.range.upperBound...])
+        if !text.contains("[\(match.output.1)]") { text += " [\(match.output.1)]" }
+      }
+      return text
+    }
+    func label(_ line: String, _ name: String) -> String? {
+      let plain = line.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "#", with: "").trimmingCharacters(in: .whitespaces)
+      guard plain.uppercased().hasPrefix(name + ":") else { return nil }
+      return String(plain.dropFirst(name.count + 1)).trimmingCharacters(in: .whitespaces)
+    }
+    func item(_ line: String) -> String? {
+      let trimmed = line.trimmingCharacters(in: .whitespaces)
+      guard let first = trimmed.first, "-•*".contains(first) else { return trimmed.isEmpty ? nil : trimmed }
+      return String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces)
+    }
+
+    for line in raw.components(separatedBy: .newlines) {
+      if let value = label(line, "HEADLINE") {
+        headline = value.replacingOccurrences(of: #"\s*\[[\d,\s]+\]"#, with: "", options: .regularExpression)
+          .trimmingCharacters(in: CharacterSet(charactersIn: "\"“”").union(.whitespaces))
+        continue
+      }
+      if let value = label(line, "DEK") { dek = value.isEmpty ? nil : validCitations(value, count: count); continue }
+      if let value = label(line, "ARTICLE") { section = .article; if !value.isEmpty { paragraph.append(value) }; continue }
+      if label(line, "KEY POINTS") != nil { flush(); section = .points; continue }
+      if label(line, "TIMELINE") != nil { flush(); section = .timeline; continue }
+      if label(line, "DISAGREE") != nil { flush(); section = .disagree; continue }
+      switch section {
+      case .article:
+        if line.trimmingCharacters(in: .whitespaces).isEmpty { flush() } else { paragraph.append(sentence(line)); articleLines += 1 }
+      case .points:
+        if let text = item(line) { points.append(validCitations(text, count: count)) }
+      case .timeline:
+        guard let text = item(line) else { continue }
+        let parts = text.split(separator: "|", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+        timeline.append(parts.count == 2
+          ? .init(when: parts[0], what: validCitations(parts[1], count: count))
+          : .init(when: "", what: validCitations(text, count: count)))
+      case .disagree:
+        guard let text = item(line) else { continue }
+        let bare = text.lowercased().trimmingCharacters(in: .punctuationCharacters)
+        guard !["none", "no disagreements", "n/a"].contains(bare) else { continue }
+        let kept = text.replacingOccurrences(of: #"\s*[-–—]\s*none\.?$"#, with: "", options: [.regularExpression, .caseInsensitive])
+        disagree.append(validCitations(kept, count: count))
+      case .none:
+        break
+      }
+    }
+    flush()
+    guard !paragraphs.isEmpty else { return nil }
+    // No blank lines between paragraphs: one long block. Regroup it, about three sentences a paragraph.
+    if paragraphs.count <= 2, articleLines >= 5 {
+      let sentences = paragraphs.flatMap { $0.replacing(/([.!?\]”"])\s+(?=[A-Z“"])/) { "\($0.output.1)\u{1}" }.split(separator: "\u{1}").map(String.init) }
+      paragraphs = stride(from: 0, to: sentences.count, by: 3).map {
+        sentences[$0..<min($0 + 3, sentences.count)].joined(separator: " ")
+      }
+    }
+    return WrittenStory(
+      headline: headline, dek: dek, paragraphs: paragraphs, keyPoints: points, timeline: timeline,
+      disagreements: disagree, sources: [], engine: .device, createdAt: .now
+    )
+  }
+
+  /// "[2, 3]" → "[2][3]"; numbers past the last source go.
+  static func validCitations(_ text: String, count: Int) -> String {
+    text.replacing(/\[(\d+(?:\s*[,;]\s*\d+)*)\]/) { match in
+      String(match.output.1).split(whereSeparator: { ",; ".contains($0) }).compactMap { Int($0) }
+        .filter { (1...count).contains($0) }.map { "[\($0)]" }.joined()
+    }
+  }
+}
