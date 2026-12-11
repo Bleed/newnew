@@ -9,6 +9,8 @@ struct PlusStoryView: View {
   @State private var writer = StoryWriter()
   /// The source open in the reader.
   @State private var reading: ReaderItem?
+  /// The whole written story is shown; until then, the short version and a way in.
+  @State private var expanded = false
 
   private var lead: ArticleItem? { cluster.lead }
 
@@ -96,7 +98,12 @@ struct PlusStoryView: View {
           .foregroundStyle(Swiss.ink)
           .fixedSize(horizontal: false, vertical: true)
           .accessibilityAddTraits(.isHeader)
-        if let dek = writer.story?.dek {
+        if let short = writer.story?.short {
+          // The story at a glance, cited: the first thing to read.
+          CitedText(short, font: Ingress.font, color: Swiss.ink, lineSpacing: Ingress.leading)
+            .tracking(-0.2)
+            .padding(.top, Rhythm.beat - Rhythm.tight)
+        } else if let dek = writer.story?.dek {
           Ingress(text: CitedText.plain(dek))
             .padding(.top, Rhythm.beat - Rhythm.tight)
         }
@@ -126,19 +133,49 @@ struct PlusStoryView: View {
     .padding(.top, Rhythm.tight)
   }
 
+  @ViewBuilder
   private func articleSection(_ story: WrittenStory) -> some View {
-    VStack(alignment: .leading, spacing: Reading.paragraphGap) {
-      ForEach(Array(story.paragraphs.enumerated()), id: \.offset) { _, paragraph in
-        CitedText(paragraph, font: .body, color: Swiss.ink, lineSpacing: Reading.bodyLeading)
+    if story.short != nil, !expanded {
+      // Short first: the quote, then the whole story on a tap.
+      VStack(alignment: .leading, spacing: Rhythm.section) {
+        if let quote = story.quote { PullQuote(quote: quote, outlet: story.sources.first { $0.number == quote.number }?.outlet) }
+        Button {
+          withAnimation(.smooth(duration: 0.35)) { expanded = true }
+        } label: {
+          Label("Read the whole story · \(minutes(story)) min", systemImage: "chevron.down")
+        }
+        .buttonStyle(.swissSecondary)
       }
-      Text(credit(story))
-        .font(.footnote)
-        .foregroundStyle(Swiss.muted)
-        .lineSpacing(2)
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.top, Rhythm.tight)
+      .padding(.top, Rhythm.section - Rhythm.beat)
+    } else {
+      VStack(alignment: .leading, spacing: Reading.paragraphGap) {
+        if story.short != nil, let dek = story.dek {
+          // Under the short version the dek opens the long one.
+          CitedText(dek, font: .body.weight(.medium), color: Swiss.ink, lineSpacing: Reading.bodyLeading)
+        }
+        ForEach(Array(story.paragraphs.enumerated()), id: \.offset) { index, paragraph in
+          ArticleBlock(text: paragraph)
+          // The pulled quote sits after the second paragraph, where a reader starts to skim.
+          if index == min(1, story.paragraphs.count - 1), let quote = story.quote {
+            PullQuote(quote: quote, outlet: story.sources.first { $0.number == quote.number }?.outlet).padding(.vertical, Rhythm.tight)
+          }
+        }
+        Text(credit(story))
+          .font(.footnote)
+          .foregroundStyle(Swiss.muted)
+          .lineSpacing(2)
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(.top, Rhythm.tight)
+      }
+      .padding(.top, Rhythm.section - Rhythm.beat)
+      .transition(.opacity)
     }
-    .padding(.top, Rhythm.section - Rhythm.beat)
+  }
+
+  /// Reading time of the whole story, at 230 words a minute.
+  private func minutes(_ story: WrittenStory) -> Int {
+    let words = story.paragraphs.reduce(0) { $0 + $1.split(separator: " ").count }
+    return max(1, Int((Double(words) / 230).rounded()))
   }
 
   private func credit(_ story: WrittenStory) -> String {
@@ -317,12 +354,14 @@ enum Reading {
 /// so it reads as the way into the story and not as a caption.
 struct Ingress: View {
   let text: String
+  static let font: Font = .title3.weight(.medium)
+  static let leading: CGFloat = 5
 
   var body: some View {
     Text(text)
-      .font(.title3.weight(.medium))
+      .font(Self.font)
       .tracking(-0.2)
-      .lineSpacing(5)
+      .lineSpacing(Self.leading)
       .foregroundStyle(Swiss.ink)
       .fixedSize(horizontal: false, vertical: true)
   }
@@ -386,4 +425,70 @@ struct CitedText: View {
 
 extension String {
   var nilIfEmpty: String? { isEmpty ? nil : self }
+}
+
+/// One block of a long article, set by what it is so a reader can scan: a subhead ("## …") in
+/// the news serif, a quotation ("> …", or a paragraph that is mostly quoted words) inset behind
+/// an ink rule, anything else as body text.
+struct ArticleBlock: View {
+  let text: String
+
+  enum Kind: Equatable { case body, subhead, quote }
+
+  static func kind(_ text: String) -> Kind {
+    if text.hasPrefix("## ") { return .subhead }
+    if text.hasPrefix("> ") { return .quote }
+    let plain = CitedText.plain(text)
+    guard plain.count >= 30 else { return .body }
+    let quoted = plain.matches(of: /[“"]([^”"]{8,})[”"]/).reduce(0) { $0 + $1.output.1.count }
+    return Double(quoted) >= 0.55 * Double(plain.count) ? .quote : .body
+  }
+
+  var body: some View {
+    switch Self.kind(text) {
+    case .subhead:
+      Text(String(text.dropFirst(3)))
+        .font(Swiss.headline(22, relativeTo: .title3))
+        .foregroundStyle(Swiss.ink)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.top, Rhythm.beat)
+        .accessibilityAddTraits(.isHeader)
+    case .quote:
+      HStack(alignment: .top, spacing: 14) {
+        Capsule().fill(Swiss.ink).frame(width: 2)
+        CitedText(text.hasPrefix("> ") ? String(text.dropFirst(2)) : text,
+                  font: .body.italic(), color: Swiss.ink, lineSpacing: Reading.bodyLeading)
+      }
+      .fixedSize(horizontal: false, vertical: true)
+    case .body:
+      CitedText(text, font: .body, color: Swiss.ink, lineSpacing: Reading.bodyLeading)
+    }
+  }
+}
+
+/// The story's most telling quote, pulled out large in the news serif with who said it.
+struct PullQuote: View {
+  let quote: WrittenStory.Quote
+  /// The article's outlet, named when the model didn't say who spoke.
+  var outlet: String?
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: Rhythm.tight) {
+      Text("\u{201C}")
+        .font(Swiss.headline(56, relativeTo: .largeTitle))
+        .foregroundStyle(Swiss.muted)
+        .frame(height: 30, alignment: .top)
+        .accessibilityHidden(true)
+      Text(quote.text)
+        .font(Swiss.headline(26, relativeTo: .title2))
+        .foregroundStyle(Swiss.ink)
+        .lineSpacing(2)
+        .fixedSize(horizontal: false, vertical: true)
+      if let credit = quote.speaker ?? outlet.map({ "Quoted by \($0)" }) {
+        CitedText(credit + (quote.number.map { " [\($0)]" } ?? ""), font: .footnote.weight(.medium), color: Swiss.muted)
+          .padding(.top, 2)
+      }
+    }
+    .accessibilityElement(children: .combine)
+  }
 }

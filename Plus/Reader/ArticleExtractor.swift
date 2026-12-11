@@ -203,13 +203,45 @@ nonisolated enum ArticleExtractor {
     return best
   }
 
+  /// Paragraphs in page order, with the page's own editorial breaks kept as markers: a subhead
+  /// (`<h2>`, `<h3>`) as "## …", a quotation (`<blockquote>`, not an embedded post) as "> …".
   private static func paragraphs(in html: String) -> [String] {
-    html.matches(of: /(?is)<p\b[^>]*>(.*?)<\/p>/).compactMap { match in
-      let text = clean(String(match.output.1))
-      guard text.count >= 40 || (text.count >= 20 && ".!?”\"".contains(text.last ?? " ")) else { return nil }
-      return isBoilerplate(text) ? nil : text
+    let blocks: [String] = html.matches(of: /(?is)<(p|h2|h3|blockquote)\b([^>]*)>(.*?)<\/\1>/).compactMap { match in
+      let tag = match.output.1.lowercased()
+      let text = clean(String(match.output.3))
+      switch tag {
+      case "h2", "h3":
+        let lower = text.lowercased()
+        guard (3...90).contains(text.count), !isBoilerplate(text),
+              !notSubheads.contains(where: { lower.hasPrefix($0) }) else { return nil }
+        return "## " + text
+      case "blockquote":
+        let attributes = match.output.2.lowercased()
+        guard text.count >= 20, !["tweet", "instagram", "tiktok", "bluesky", "embed"].contains(where: { attributes.contains($0) }),
+              !text.contains("pic.twitter.com") else { return nil }
+        return "> " + text
+      default:
+        guard text.count >= 40 || (text.count >= 20 && ".!?”\"".contains(text.last ?? " ")) else { return nil }
+        return isBoilerplate(text) ? nil : text
+      }
     }
+    // A subhead counts only before a paragraph: none at the start or end, only the last of a run.
+    var kept: [String] = []
+    for (index, block) in blocks.enumerated() {
+      if block.hasPrefix("## ") {
+        guard !kept.isEmpty, index + 1 < blocks.count, !blocks[index + 1].hasPrefix("## ") else { continue }
+      }
+      kept.append(block)
+    }
+    return kept
   }
+
+  /// Page furniture set as subheads: never part of the article.
+  static let notSubheads = [
+    "related", "more on", "more from", "most read", "most popular", "most viewed", "advertisement", "share",
+    "comment", "newsletter", "read more", "recommended", "explore more", "topics", "you may also", "what to read",
+    "trending", "latest", "watch:", "listen:", "sign up", "about the author", "follow",
+  ]
 
   static let boilerplate = [
     "sign up", "newsletter", "subscribe", "cookie", "all rights reserved", "advertisement", "read more:",

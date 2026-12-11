@@ -38,8 +38,20 @@ nonisolated struct WrittenStory: Codable, Sendable, Equatable {
     }
   }
 
+  /// A quote the articles carry word for word, with who said it.
+  struct Quote: Codable, Sendable, Equatable, Hashable {
+    var text: String
+    var speaker: String?
+    /// The article it's from.
+    var number: Int?
+  }
+
   var headline: String
   var dek: String?
+  /// The story at a glance: two or three short sentences, cited. Older stories have none.
+  var short: String?
+  /// The most telling quote, shown pulled out. Older stories have none.
+  var quote: Quote?
   /// Paragraphs with their citations inline: "[2]", "[1][3]".
   var paragraphs: [String]
   var keyPoints: [String]
@@ -214,8 +226,13 @@ nonisolated enum StoryAI {
     Answer in exactly this format, with these labels and nothing before them:
     HEADLINE: a plain, factual headline, at most 12 words
     DEK: one sentence on why it matters
+    SHORT: the story at a glance in 2 or 3 short, lively sentences a busy reader remembers; \
+    plain facts from the articles, no hype, no questions, each sentence cited
+    QUOTE: the most telling direct quote in the articles, copied word for word, as \
+    "the words" — who said it [n]; write "none" if there is no direct quote
     ARTICLE:
-    4 to 8 paragraphs, separated by blank lines, every sentence cited
+    4 to 8 paragraphs, separated by blank lines, every sentence cited; with 5 or more, \
+    start each new part with a short subhead (2 to 5 words) on its own line, as "## Subhead"
     KEY POINTS:
     - 3 to 6 points, each cited
     TIMELINE:
@@ -262,6 +279,7 @@ nonisolated enum StoryAI {
       let response = try await session.respond(to: prompt, contextOptions: ContextOptions(reasoningLevel: .moderate))
       guard var story = parse(response.content, count: sources.count) else { throw Failure.empty }
       story.engine = .cloud
+      story.quote = verified(story.quote, in: sources)
       return story
     }
 
@@ -316,6 +334,7 @@ nonisolated enum StoryAI {
         return text.isEmpty ? nil : text
       }
       story.engine = .device
+      story.quote = verified(story.quote, in: sources)
       return story
     }
   #endif
@@ -324,8 +343,8 @@ nonisolated enum StoryAI {
 
   /// The labelled answer as a story; citations to articles that don't exist are dropped.
   static func parse(_ raw: String, count: Int) -> WrittenStory? {
-    enum Section { case none, article, points, timeline, disagree }
-    var headline = "", dek: String?
+    enum Section { case none, short, article, points, timeline, disagree }
+    var headline = "", dek: String?, short: [String] = [], quote: WrittenStory.Quote?
     var paragraphs: [String] = [], points: [String] = [], timeline: [WrittenStory.Moment] = [], disagree: [String] = []
     var section = Section.none
     var paragraph: [String] = []
@@ -369,13 +388,26 @@ nonisolated enum StoryAI {
         continue
       }
       if let value = label(line, "DEK") { dek = value.isEmpty ? nil : validCitations(value, count: count); continue }
+      if let value = label(line, "SHORT") { section = .short; if !value.isEmpty { short.append(sentence(value)) }; continue }
+      if let value = label(line, "QUOTE") { section = .none; quote = parseQuote(value, count: count); continue }
       if let value = label(line, "ARTICLE") { section = .article; if !value.isEmpty { paragraph.append(value) }; continue }
       if label(line, "KEY POINTS") != nil { flush(); section = .points; continue }
       if label(line, "TIMELINE") != nil { flush(); section = .timeline; continue }
       if label(line, "DISAGREE") != nil { flush(); section = .disagree; continue }
       switch section {
+      case .short:
+        // The short version is one block: a blank line or a subhead ends it.
+        let text = line.trimmingCharacters(in: .whitespaces)
+        if text.isEmpty { if !short.isEmpty { section = .none } } else if text.hasPrefix("#") { section = .none } else { short.append(sentence(text)) }
       case .article:
-        if line.trimmingCharacters(in: .whitespaces).isEmpty { flush() } else { paragraph.append(sentence(line)); articleLines += 1 }
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty { flush() } else if trimmed.hasPrefix("#") {
+          // A subhead: its own block, without citations or a full stop.
+          flush()
+          let words = CitedText.plain(trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "#* ")))
+            .trimmingCharacters(in: CharacterSet(charactersIn: ".:").union(.whitespaces))
+          if !words.isEmpty, words.count <= 60 { paragraphs.append("## " + words) }
+        } else { paragraph.append(sentence(line)); articleLines += 1 }
       case .points:
         if let text = item(line) { points.append(validCitations(text, count: count)) }
       case .timeline:
@@ -398,18 +430,59 @@ nonisolated enum StoryAI {
       }
     }
     flush()
+    // "None." or "N/A" under a subhead: the model had nothing to say there.
+    paragraphs.removeAll { ["none", "n/a", "none so far"].contains($0.lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespaces))) }
+    // A subhead with nothing after it, or two in a row: only the last of a run stays.
+    paragraphs = paragraphs.enumerated().filter { index, text in
+      !text.hasPrefix("## ") || (index + 1 < paragraphs.count && !paragraphs[index + 1].hasPrefix("## "))
+    }.map(\.element)
+    if paragraphs.first?.hasPrefix("## ") == true { paragraphs.removeFirst() }
     guard !paragraphs.isEmpty else { return nil }
     // No blank lines between paragraphs: one long block. Regroup it, about three sentences a paragraph.
-    if paragraphs.count <= 2, articleLines >= 5 {
+    if paragraphs.count <= 2, articleLines >= 5, !paragraphs.contains(where: { $0.hasPrefix("## ") }) {
       let sentences = paragraphs.flatMap { $0.replacing(/([.!?\]”"])\s+(?=[A-Z“"])/) { "\($0.output.1)\u{1}" }.split(separator: "\u{1}").map(String.init) }
       paragraphs = stride(from: 0, to: sentences.count, by: 3).map {
         sentences[$0..<min($0 + 3, sentences.count)].joined(separator: " ")
       }
     }
+    // At most three sentences: the small model can run on into the article.
+    let shortSentences = short.joined(separator: " ")
+      .replacing(/([.!?]”?(?:\s*\[\d+\])*)\s+(?=[A-Z“"])/) { "\($0.output.1)\u{1}" }
+      .split(separator: "\u{1}").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    // and short means short: about 300 characters, never less than a sentence.
+    var kept: [String] = []
+    for sentence in shortSentences.prefix(3) where kept.isEmpty || (kept + [sentence]).joined(separator: " ").count <= 300 {
+      kept.append(sentence)
+    }
+    let shortText = kept.joined(separator: " ")
     return WrittenStory(
-      headline: headline, dek: dek, paragraphs: paragraphs, keyPoints: points, timeline: timeline,
+      headline: headline, dek: dek, short: shortText.isEmpty ? nil : validCitations(shortText, count: count), quote: quote,
+      paragraphs: paragraphs, keyPoints: points, timeline: timeline,
       disagreements: disagree, sources: [], engine: .device, createdAt: .now
     )
+  }
+
+  /// `"the words" — who said it [n]`; nil for "none" or a line with no quoted words.
+  static func parseQuote(_ line: String, count: Int) -> WrittenStory.Quote? {
+    let text = line.trimmingCharacters(in: .whitespaces)
+    guard text.lowercased().trimmingCharacters(in: .punctuationCharacters) != "none",
+          let match = text.firstMatch(of: /["“«](.{12,400}?)["”»]/) else { return nil }
+    var rest = String(text[match.range.upperBound...])
+    let number = rest.firstMatch(of: /\[(\d+)/).flatMap { Int($0.output.1) }.flatMap { (1...count).contains($0) ? $0 : nil }
+    rest = rest.replacing(/\[[\d,\s]+\]/, with: "")
+      .trimmingCharacters(in: CharacterSet(charactersIn: " -–—,.:").union(.whitespaces))
+    let words = String(match.output.1).trimmingCharacters(in: .whitespaces)
+    return WrittenStory.Quote(text: words, speaker: rest.isEmpty ? nil : rest, number: number)
+  }
+
+  /// A model's quote stays only when an article really has those words (letters and digits
+  /// compared, so curly quotes and spacing don't matter): a quote must never be made up.
+  static func verified(_ quote: WrittenStory.Quote?, in sources: [SourceText]) -> WrittenStory.Quote? {
+    guard let quote else { return nil }
+    func bare(_ text: String) -> String { String(text.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(Character.init)) }
+    let needle = bare(quote.text)
+    guard needle.count >= 12 else { return nil }
+    return sources.contains { bare($0.text).contains(needle) || bare($0.title).contains(needle) } ? quote : nil
   }
 
   /// "[2, 3]" → "[2][3]"; numbers past the last source go.

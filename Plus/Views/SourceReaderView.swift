@@ -90,17 +90,14 @@ struct SourceReaderView: View {
   private func articleBody(_ article: ExtractedArticle) -> some View {
     let every = max(3, article.paragraphs.count / max(article.pictures.count + 1, 1))
     let standfirst = article.paragraphs.count > 2 && (article.paragraphs.first?.count ?? 0) <= 260
+      && ArticleBlock.kind(article.paragraphs.first ?? "") == .body
     return VStack(alignment: .leading, spacing: Reading.paragraphGap) {
       ForEach(Array(article.paragraphs.enumerated()), id: \.offset) { index, paragraph in
         Group {
           if index == 0, standfirst {
             Ingress(text: paragraph).padding(.bottom, Rhythm.tight)
           } else {
-            Text(paragraph)
-              .font(.body)
-              .lineSpacing(Reading.bodyLeading)
-              .foregroundStyle(Swiss.ink)
-              .fixedSize(horizontal: false, vertical: true)
+            ArticleBlock(text: paragraph)
           }
         }
         .textSelection(.enabled)
