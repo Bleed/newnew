@@ -43,6 +43,18 @@ struct PlusStoryView: View {
       .frame(maxWidth: .infinity)
     }
     .swissCanvas()
+    // What it's doing floats over the page, so nothing moves when it comes and goes (an
+    // already written story being refreshed shows nothing).
+    .safeAreaInset(edge: .bottom, spacing: 0) {
+      if isWorking {
+        WorkCard(writer: writer)
+          .padding(.horizontal, Swiss.pageInset)
+          .padding(.bottom, 8)
+          .frame(maxWidth: Reading.measure + Swiss.pageInset * 2)
+          .transition(.move(edge: .bottom).combined(with: .opacity))
+      }
+    }
+    .animation(.smooth(duration: 0.35), value: isWorking)
     .navigationBarTitleDisplayMode(.inline)
     .environment(\.openURL, OpenURLAction { url in
       // A citation: its source in the reader.
@@ -124,13 +136,17 @@ struct PlusStoryView: View {
     }
   }
 
+  private var isWorking: Bool {
+    switch writer.phase {
+    case .reading: writer.willWrite
+    case .writing: true
+    default: false
+    }
+  }
+
   @ViewBuilder
   private var statusSection: some View {
     switch writer.phase {
-    case .reading where writer.willWrite, .writing:
-      // What it's doing, step by step, with the text as it comes (an already written story
-      // being refreshed shows nothing).
-      WorkSteps(writer: writer).padding(.top, Rhythm.tight)
     case .failed(let reason):
       Text(reason).font(.footnote).foregroundStyle(Swiss.muted)
     default:
@@ -533,10 +549,121 @@ enum PagerLock {
 /// The writer at work, step by step: each article read (with its length, or why only its
 /// headline), Private Cloud Compute asked, the notes on each article as they're written, then
 /// the story itself with its words so far.
+/// The steps, floating at the foot of the page: one fixed-height card with the three steps
+/// and the line being worked on; a tap opens every step above it, over the page.
+struct WorkCard: View {
+  let writer: StoryWriter
+  @State private var open = false
+  @State private var stepsHeight: CGFloat = 0
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      if open {
+        // As tall as the steps, up to 340 pt; then they scroll.
+        ScrollView {
+          WorkSteps(writer: writer, framed: false)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { stepsHeight = $0 }
+        }
+        .frame(height: min(max(stepsHeight, 1), 340))
+        .scrollBounceBehavior(.basedOnSize)
+        .transition(.opacity)
+      }
+      Button { open.toggle() } label: {
+        VStack(alignment: .leading, spacing: 8) {
+          HStack(spacing: 14) {
+            ForEach(Array(stages.enumerated()), id: \.offset) { _, stage in
+              HStack(spacing: 6) {
+                WorkSteps.Indicator(state: stage.state)
+                Text(stage.title)
+                  .font(.footnote.weight(stage.state == .running ? .medium : .regular))
+                  .foregroundStyle(stage.state == .waiting ? Swiss.muted : Swiss.ink)
+                  .monospacedDigit()
+                  .contentTransition(.numericText())
+              }
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.up")
+              .font(.caption.weight(.medium))
+              .foregroundStyle(Swiss.muted)
+              .rotationEffect(.degrees(open ? 180 : 0))
+          }
+          .lineLimit(1)
+          Text(detail)
+            .font(.footnote)
+            .foregroundStyle(Swiss.muted)
+            .lineLimit(2, reservesSpace: true)
+            .truncationMode(.head)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // Swapped, not crossfaded: two lines of text over each other can't be read.
+            .contentTransition(.identity)
+        }
+        .contentShape(.rect)
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel(open ? "Hide the steps" : "Show every step")
+    }
+    .padding(.horizontal, 16)
+    .padding(.vertical, 12)
+    .glassEffect(.regular.tint(Swiss.canvas.opacity(0.75)), in: .rect(cornerRadius: 22))
+    .animation(.smooth(duration: 0.3), value: open)
+  }
+
+  private struct Stage { var title: String; var state: WorkSteps.State }
+
+  private var reading: Bool { if case .reading = writer.phase { true } else { false } }
+  private var engine: WrittenStory.Engine? { if case .writing(let engine) = writer.phase { engine } else { nil } }
+  private var full: [Int] {
+    writer.sources.indices.filter { writer.article(for: writer.sources[$0])?.isFull == true }.map { $0 + 1 }
+  }
+  private var notesDone: Bool { full.allSatisfy { writer.noted.contains($0) } }
+  private var words: Int {
+    writer.story.map { ([$0.short ?? ""] + $0.paragraphs).reduce(0) { $0 + $1.split(separator: " ").count } } ?? 0
+  }
+  private var writing: Bool { engine == .cloud || (engine == .device && notesDone) }
+
+  private var stages: [Stage] {
+    let read = reading ? "Reading \(writer.sources.filter { writer.article(for: $0) != nil || writer.failures.contains($0.url) }.count)/\(writer.sources.count)" : "Read \(full.count)/\(writer.sources.count)"
+    let notes: Stage = if engine == .cloud {
+      Stage(title: "Cloud", state: .running)
+    } else if engine == .device {
+      Stage(title: "Notes \(writer.noted.count)/\(full.count)", state: notesDone ? .done : .running)
+    } else {
+      Stage(title: "Notes", state: .waiting)
+    }
+    let write = Stage(title: words > 0 ? "\(words) words" : "Write", state: writing ? .running : .waiting)
+    return [Stage(title: read, state: reading ? .running : .done), notes, write]
+  }
+
+  /// The line being worked on: the article being read, the note being written, or the
+  /// story's newest words.
+  private var detail: String {
+    if reading {
+      let next = writer.sources.first { writer.article(for: $0) == nil && !writer.failures.contains($0.url) }
+      return next.map { "\($0.outlet): \($0.title)" } ?? "Reading every outlet's article in full."
+    }
+    if writing, let story = writer.story {
+      let text = (story.paragraphs.last ?? story.short ?? story.headline)
+      return text.isEmpty ? "Writing the story." : CitedText.plain(text)
+    }
+    if engine == .cloud {
+      return writer.handedOver ? "Private Cloud Compute declined: writing on this iPhone." : "Private Cloud Compute is reading every article whole."
+    }
+    if let number = full.first(where: { !writer.noted.contains($0) }) {
+      let outlet = writer.sources[number - 1].outlet
+      let line = (writer.notes[number] ?? "").components(separatedBy: .newlines)
+        .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "-•* ").union(.whitespaces)) }
+        .last { !$0.isEmpty }
+      return line.map { "\(outlet): \($0)" } ?? "Taking notes on \(outlet)."
+    }
+    return "Writing the story."
+  }
+}
+
 struct WorkSteps: View {
   let writer: StoryWriter
+  var framed = true
 
-  private enum State { case waiting, running, done, skipped }
+  enum State { case waiting, running, done, skipped }
 
   var body: some View {
     VStack(alignment: .leading, spacing: Rhythm.beat) {
@@ -566,9 +693,9 @@ struct WorkSteps: View {
         }
       }
     }
-    .padding(18)
+    .padding(framed ? 18 : 4)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .background(Swiss.quietFill, in: .rect(cornerRadius: 18))
+    .background(framed ? Swiss.quietFill : .clear, in: .rect(cornerRadius: 18))
     .animation(.smooth(duration: 0.25), value: writer.notes.count)
     .animation(.smooth(duration: 0.25), value: writer.phase)
   }
@@ -630,7 +757,7 @@ struct WorkSteps: View {
   private func step<Content: View>(_ state: State, _ title: String, @ViewBuilder content: () -> Content) -> some View {
     VStack(alignment: .leading, spacing: Rhythm.tight) {
       HStack(alignment: .firstTextBaseline, spacing: 8) {
-        indicator(state).frame(width: 14)
+        Self.indicator(state).frame(width: 14)
         Text(title).font(.subheadline.weight(.medium)).foregroundStyle(state == .waiting ? Swiss.muted : Swiss.ink)
           .contentTransition(.numericText())
       }
@@ -638,8 +765,13 @@ struct WorkSteps: View {
     }
   }
 
+  struct Indicator: View {
+    let state: State
+    var body: some View { WorkSteps.indicator(state) }
+  }
+
   @ViewBuilder
-  private func indicator(_ state: State) -> some View {
+  static func indicator(_ state: State) -> some View {
     switch state {
     case .done: Image(systemName: "checkmark").font(.caption.weight(.medium)).foregroundStyle(Swiss.ink)
     case .skipped: Image(systemName: "arrow.turn.down.right").font(.caption).foregroundStyle(Swiss.muted)
