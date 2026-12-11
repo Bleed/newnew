@@ -898,7 +898,7 @@ struct StoryPagerView: View {
       } else {
         #if PLUS
           // newnew+: the story written from every outlet's full text (Plus/Views).
-          PlusStoryView(cluster: currentCluster)
+          PlusStoryView(cluster: currentCluster, upNext: Array(stories.dropFirst(currentIndex + 1).prefix(2)))
             .id(currentCluster.id)
         #else
           StoryDetailView(cluster: currentCluster)
@@ -936,6 +936,10 @@ struct StoryPagerView: View {
         DragGesture(minimumDistance: 28, coordinateSpace: .local)
           .updating($liveDragOffset) { value, state, _ in
             guard value.startLocation.x > 28 else { return }
+            #if PLUS
+              // newnew+: a picture strip being swiped keeps the page.
+              guard !PagerLock.held else { return }
+            #endif
             let dx = value.translation.width
             let dy = value.translation.height
             guard abs(dx) > abs(dy) * 1.5 else { return }
@@ -948,6 +952,9 @@ struct StoryPagerView: View {
           }
           .onEnded { value in
             guard value.startLocation.x > 28 else { return }
+            #if PLUS
+              guard !PagerLock.held else { return }
+            #endif
             let dx = value.translation.width
             let dy = value.translation.height
             guard abs(dx) > abs(dy) * 1.5 else { return }

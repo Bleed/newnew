@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SwiftData
 
 #if canImport(FoundationModels)
   import FoundationModels
@@ -138,16 +139,24 @@ nonisolated struct WrittenStory: Codable, Sendable, Equatable {
       let article = articles[item.url]
       let full = article?.isFull == true
       return StoryAI.SourceText(
-        number: index + 1, outlet: item.outlet, title: item.title,
+        number: index + 1, url: item.url, outlet: item.outlet, title: item.title,
         text: full ? article!.text : item.snippet, isFull: full
       )
     }
     phase = .writing(StoryAI.cloudAvailable ? .cloud : .device)
     do {
-      var written = try await StoryAI.write(inputs) { [weak self] engine in self?.phase = .writing(engine) }
-      written.sources = picked.enumerated().map { index, item in
+      let numbered = picked.enumerated().map { index, item in
         WrittenStory.Source(number: index + 1, outlet: item.outlet, title: item.title, url: item.url, isFull: inputs[index].isFull)
       }
+      var written = try await StoryAI.write(inputs) { [weak self] engine in
+        self?.phase = .writing(engine)
+      } partial: { [weak self] draft in
+        // The story as it's written: headline, short version and paragraphs appear as they come.
+        var draft = draft
+        draft.sources = numbered
+        self?.story = draft
+      }
+      written.sources = numbered
       PlusCache.save(written, .stories, key: key)
       story = written
       phase = .done
@@ -164,6 +173,8 @@ nonisolated struct WrittenStory: Codable, Sendable, Equatable {
 nonisolated enum StoryAI {
   struct SourceText: Sendable {
     var number: Int
+    /// The article's link: the key its notes are kept under.
+    var url: String = ""
     var outlet: String
     var title: String
     var text: String
@@ -242,12 +253,16 @@ nonisolated enum StoryAI {
     """
 
   /// Writes the story; `progress` hears which model is writing (the cloud one can hand over).
-  static func write(_ sources: [SourceText], progress: @MainActor @escaping (WrittenStory.Engine) -> Void) async throws -> WrittenStory {
+  static func write(
+    _ sources: [SourceText],
+    progress: @MainActor @escaping (WrittenStory.Engine) -> Void,
+    partial: @MainActor @escaping (WrittenStory) -> Void = { _ in }
+  ) async throws -> WrittenStory {
     #if canImport(FoundationModels)
       var note: String?
       if cloudAvailable {
         do {
-          return try await writeInCloud(sources)
+          return try await writeInCloud(sources, partial: partial)
         } catch {
           // Declined (the cloud model has no permissive guardrails, and war and crime trip it),
           // over quota or offline: the device's own permissive pass may still write it.
@@ -255,7 +270,7 @@ nonisolated enum StoryAI {
         }
         await progress(.device)
       }
-      var story = try await writeOnDevice(sources)
+      var story = try await writeOnDevice(sources, partial: partial)
       story.note = note
       return story
     #else
@@ -266,7 +281,7 @@ nonisolated enum StoryAI {
   #if canImport(FoundationModels)
     /// Private Cloud Compute: every article whole (as much as its context holds), one pass,
     /// with the model reasoning before it writes.
-    static func writeInCloud(_ sources: [SourceText]) async throws -> WrittenStory {
+    static func writeInCloud(_ sources: [SourceText], partial: @MainActor @escaping (WrittenStory) -> Void) async throws -> WrittenStory {
       let model = PrivateCloudComputeLanguageModel()
       let tokens = (try? await model.contextSize) ?? 32_000
       // About 3.5 characters a token; room kept for the instructions, the reasoning and the answer.
@@ -276,8 +291,8 @@ nonisolated enum StoryAI {
         "[\(source.number)] \(source.outlet): \(source.title)\n\(String(source.text.prefix(share)))"
       }.joined(separator: "\n\n") + "\n\n" + format
       let session = LanguageModelSession(model: model, instructions: instructions)
-      let response = try await session.respond(to: prompt, contextOptions: ContextOptions(reasoningLevel: .moderate))
-      guard var story = parse(response.content, count: sources.count) else { throw Failure.empty }
+      let content = try await stream(session.streamResponse(to: prompt, contextOptions: ContextOptions(reasoningLevel: .moderate)), count: sources.count, partial: partial)
+      guard var story = parse(content, count: sources.count) else { throw Failure.empty }
       story.engine = .cloud
       story.quote = verified(story.quote, in: sources)
       return story
@@ -286,12 +301,18 @@ nonisolated enum StoryAI {
     /// The device model's context is small: each article is boiled down to its facts first, then
     /// the story is written from those. Permissive guardrails: the default ones refuse much
     /// hard news (see Rule 3 in CLAUDE.md).
-    static func writeOnDevice(_ sources: [SourceText]) async throws -> WrittenStory {
+    static func writeOnDevice(_ sources: [SourceText], partial: @MainActor @escaping (WrittenStory) -> Void) async throws -> WrittenStory {
       let model = SystemLanguageModel(guardrails: .permissiveContentTransformations)
       var facts: [String] = []
       for source in sources {
         guard source.isFull else {
           facts.append("[\(source.number)] \(source.outlet): \(source.title). \(source.text)")
+          continue
+        }
+        // Notes are kept per article: a rewrite, or a story sharing the article, skips this step.
+        let notesKey = "\(source.url)|\(source.text.count)"
+        if !source.url.isEmpty, let kept: String = PlusCache.load(.facts, key: notesKey) {
+          facts.append("[\(source.number)] \(source.outlet): \(source.title)\n" + kept)
           continue
         }
         var length = 6_000
@@ -317,11 +338,14 @@ nonisolated enum StoryAI {
         }
         let lines = (found ?? "- \(source.title)").components(separatedBy: .newlines)
           .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "-•* ").union(.whitespaces)) }.filter { !$0.isEmpty }
-        facts.append("[\(source.number)] \(source.outlet): \(source.title)\n" + lines.prefix(6).map { "- \($0)" }.joined(separator: "\n"))
+        let notes = lines.prefix(6).map { "- \($0)" }.joined(separator: "\n")
+        if found != nil, !source.url.isEmpty { PlusCache.save(notes, .facts, key: notesKey) }
+        facts.append("[\(source.number)] \(source.outlet): \(source.title)\n" + notes)
       }
       let session = LanguageModelSession(model: model, instructions: instructions)
-      let response = try await session.respond(to: "Notes on each article (not to be copied; write the article from them):\n\n" + facts.joined(separator: "\n\n") + "\n\n" + format)
-      guard var story = parse(response.content, count: sources.count) else { throw Failure.empty }
+      let prompt = "Notes on each article (not to be copied; write the article from them):\n\n" + facts.joined(separator: "\n\n") + "\n\n" + format
+      let content = try await stream(session.streamResponse(to: prompt), count: sources.count, partial: partial)
+      guard var story = parse(content, count: sources.count) else { throw Failure.empty }
       // The small model can copy its notes' heading ("The Independent: <headline> [2]") into the article.
       story.paragraphs = story.paragraphs.compactMap { paragraph in
         var text = paragraph
@@ -341,8 +365,28 @@ nonisolated enum StoryAI {
 
   // MARK: Parsing
 
+  #if canImport(FoundationModels)
+  /// Reads a streamed answer, handing a draft on about four times a second; returns the whole text.
+  static func stream(
+    _ response: LanguageModelSession.ResponseStream<String>, count: Int,
+    partial: @MainActor @escaping (WrittenStory) -> Void
+  ) async throws -> String {
+    var content = ""
+    var shown = Date.distantPast
+    for try await snapshot in response {
+      content = snapshot.content
+      guard Date.now.timeIntervalSince(shown) > 0.25, var draft = parse(content, count: count, partial: true) else { continue }
+      shown = .now
+      draft.quote = nil  // checked against the articles only once it's whole
+      await partial(draft)
+    }
+    return content
+  }
+  #endif
+
   /// The labelled answer as a story; citations to articles that don't exist are dropped.
-  static func parse(_ raw: String, count: Int) -> WrittenStory? {
+  /// With `partial`, a story still being written: anything from its headline on.
+  static func parse(_ raw: String, count: Int, partial: Bool = false) -> WrittenStory? {
     enum Section { case none, short, article, points, timeline, disagree }
     var headline = "", dek: String?, short: [String] = [], quote: WrittenStory.Quote?
     var paragraphs: [String] = [], points: [String] = [], timeline: [WrittenStory.Moment] = [], disagree: [String] = []
@@ -437,7 +481,7 @@ nonisolated enum StoryAI {
       !text.hasPrefix("## ") || (index + 1 < paragraphs.count && !paragraphs[index + 1].hasPrefix("## "))
     }.map(\.element)
     if paragraphs.first?.hasPrefix("## ") == true { paragraphs.removeFirst() }
-    guard !paragraphs.isEmpty else { return nil }
+    guard !paragraphs.isEmpty || (partial && !headline.isEmpty) else { return nil }
     // No blank lines between paragraphs: one long block. Regroup it, about three sentences a paragraph.
     if paragraphs.count <= 2, articleLines >= 5, !paragraphs.contains(where: { $0.hasPrefix("## ") }) {
       let sentences = paragraphs.flatMap { $0.replacing(/([.!?\]”"])\s+(?=[A-Z“"])/) { "\($0.output.1)\u{1}" }.split(separator: "\u{1}").map(String.init) }
@@ -491,5 +535,96 @@ nonisolated enum StoryAI {
       String(match.output.1).split(whereSeparator: { ",; ".contains($0) }).compactMap { Int($0) }
         .filter { (1...count).contains($0) }.map { "[\($0)]" }.joined()
     }
+  }
+}
+
+/// Keeps one writer per story for the whole visit, so a story written ahead (or still being
+/// written when you leave its page) is there when you open it, and writes ahead in the
+/// background: the top stories after a sync, and the next ones in the pager while you read.
+/// One background story at a time, and only while the story you're reading isn't being
+/// written; not in Low Power Mode.
+@MainActor @Observable final class StoryDesk {
+  static let shared = StoryDesk()
+
+  @ObservationIgnored private var writers: [UUID: StoryWriter] = [:]
+  @ObservationIgnored private var order: [UUID] = []
+  @ObservationIgnored private var queue: [StoryCluster] = []
+  @ObservationIgnored private var draining = false
+  /// The story on screen: its writing goes before anything written ahead.
+  @ObservationIgnored private weak var foreground: StoryWriter?
+
+  /// Stories kept in memory with their full texts.
+  static let kept = 24
+
+  func writer(for cluster: StoryCluster) -> StoryWriter {
+    if let writer = writers[cluster.id] { return writer }
+    let writer = StoryWriter()
+    writers[cluster.id] = writer
+    order.append(cluster.id)
+    // The oldest finished ones go; a story still being written stays.
+    while order.count > Self.kept, let old = order.first(where: { writers[$0]?.isWorking == false }) {
+      writers[old] = nil
+      order.removeAll { $0 == old }
+    }
+    return writer
+  }
+
+  /// The reader opened it: write it now unless it's written or being written. Not tied to the
+  /// page, so leaving it doesn't throw the work away.
+  func open(_ cluster: StoryCluster) {
+    let writer = writer(for: cluster)
+    foreground = writer
+    switch writer.phase {
+    case .idle, .failed: Task { await writer.run(cluster) }
+    default: break
+    }
+  }
+
+  func rewrite(_ cluster: StoryCluster) {
+    let writer = writer(for: cluster)
+    foreground = writer
+    Task { await writer.run(cluster, rewrite: true) }
+  }
+
+  /// Writes these ahead, in order, unless already written.
+  func prewrite(_ clusters: [StoryCluster]) {
+    guard !ProcessInfo.processInfo.isLowPowerModeEnabled, IntelligenceService.isAvailable || StoryAI.cloudAvailable else { return }
+    for cluster in clusters where !queue.contains(where: { $0.id == cluster.id }) && !isWritten(cluster) {
+      queue.append(cluster)
+    }
+    guard !draining else { return }
+    draining = true
+    Task {
+      while !queue.isEmpty {
+        // The story you're reading first.
+        while foreground?.isWorking == true { try? await Task.sleep(for: .milliseconds(500)) }
+        let cluster = queue.removeFirst()
+        guard !isWritten(cluster) else { continue }
+        let writer = writer(for: cluster)
+        guard writer.phase == .idle else { continue }
+        await writer.run(cluster)
+      }
+      draining = false
+    }
+  }
+
+  /// Written this visit or before (on disk).
+  func isWritten(_ cluster: StoryCluster) -> Bool {
+    if writers[cluster.id]?.story != nil, writers[cluster.id]?.isWorking == false { return true }
+    let picked = StoryWriter.pickSources(cluster)
+    return PlusCache.exists(.stories, key: StoryWriter.storyKey(cluster, count: picked.count))
+  }
+
+  /// After a sync: the day's top three stories with several outlets.
+  func prewriteTop(_ context: ModelContext) {
+    let since = Date.now.addingTimeInterval(-24 * 3600)
+    guard let clusters = try? context.fetch(FetchDescriptor<StoryCluster>()) else { return }
+    let now = Date.now
+    let ranked = clusters
+      .filter { $0.updatedAt > since }
+      .map { ($0, $0.outlets.count) }
+      .filter { $0.1 >= 2 }
+      .sorted { FeedSections.importance($0.0, outlets: $0.1, now: now) > FeedSections.importance($1.0, outlets: $1.1, now: now) }
+    prewrite(ranked.prefix(3).map(\.0))
   }
 }

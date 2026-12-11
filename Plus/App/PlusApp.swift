@@ -101,6 +101,8 @@ struct NewnewApp: App {
     guard OutletStore.shared.hasOnboarded || OutletStore.shared.chosen != nil else { return }
     await pipeline.syncIfNeeded()
     await Alerts.notifyNewStories(pipeline, posting: false)
+    // The day's top stories written ahead, so they open already written.
+    StoryDesk.shared.prewriteTop(container.mainContext)
   }
 }
 

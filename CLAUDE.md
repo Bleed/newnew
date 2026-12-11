@@ -50,7 +50,12 @@ the owner's own logins through a sign-in web view, never paywall tricks) and App
 Intelligence writes one cited story (`StoryWriter`: Private Cloud Compute first, which needs
 the `com.apple.developer.private-cloud-compute` entitlement or the app crashes; the team's App ID
 doesn't have it yet, so only Simulator builds carry it and compile `PCC`, devices write on the iPhone; else the
-device model with permissive guardrails; `-plus.deviceOnly YES` forces the device). Plan:
+device model with permissive guardrails; `-plus.deviceOnly YES` forces the device). Speed: the answer streams onto the page as it's written; each article's notes
+(the device model's first pass) are kept per link (`PlusCache.facts`); `StoryDesk` keeps one
+writer per story for the visit and writes ahead, one at a time and after the story on screen:
+the top three stories after each foreground sync and the next two in the pager (not in Low
+Power Mode). This is newnew+ only: the public app keeps Rule 2. A sideways strip in a story
+sets `PagerLock` so the pager doesn't turn the page. Plan:
 docs/desk-plan.md. Build: `xcodebuild -scheme NewnewPlus`.
 
 ## Layout

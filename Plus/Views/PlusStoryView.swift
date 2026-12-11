@@ -5,12 +5,21 @@ import SwiftUI
 /// outlets differ, the pictures, and each source in full.
 struct PlusStoryView: View {
   let cluster: StoryCluster
+  /// The next stories in the pager: written ahead while this one is read.
+  var upNext: [StoryCluster] = []
   @Environment(FeedSyncPipeline.self) var pipeline
-  @State private var writer = StoryWriter()
+  /// Shared with the desk: it may already be written, or being written.
+  @State private var writer: StoryWriter
   /// The source open in the reader.
   @State private var reading: ReaderItem?
   /// The whole written story is shown; until then, the short version and a way in.
   @State private var expanded = false
+
+  init(cluster: StoryCluster, upNext: [StoryCluster] = []) {
+    self.cluster = cluster
+    self.upNext = upNext
+    _writer = State(initialValue: StoryDesk.shared.writer(for: cluster))
+  }
 
   private var lead: ArticleItem? { cluster.lead }
 
@@ -49,7 +58,8 @@ struct PlusStoryView: View {
       ToolbarItem(placement: .topBarTrailing) {
         Menu("More", systemImage: "ellipsis") {
           Button("Rewrite", systemImage: "arrow.clockwise") {
-            Task { await writer.run(cluster, rewrite: true) }
+            expanded = false
+            StoryDesk.shared.rewrite(cluster)
           }
           .disabled(writer.isWorking)
           if let lead, let url = URL(string: lead.url) {
@@ -67,7 +77,10 @@ struct PlusStoryView: View {
     .sheet(item: $reading) { item in
       SourceReaderView(item: item.item, number: number(of: item.item), initial: writer.article(for: item.item))
     }
-    .task(id: cluster.id) { await writer.run(cluster) }
+    .onAppear {
+      StoryDesk.shared.open(cluster)
+      StoryDesk.shared.prewrite(upNext)
+    }
     .onAppear {
       pipeline.markRead(cluster)
       ReadLedger.record(cluster)
@@ -258,6 +271,9 @@ struct PlusStoryView: View {
         .scrollTargetBehavior(.viewAligned)
         .scrollIndicators(.hidden)
         .contentMargins(.horizontal, Swiss.pageInset)
+        // Swiping through the pictures must not turn the page to the next story.
+        .onScrollPhaseChange { _, phase in PagerLock.scrolling(phase != .idle) }
+        .onDisappear { PagerLock.held = false }
         .padding(.horizontal, -Swiss.pageInset)
       }
       .padding(.top, Rhythm.section - Rhythm.beat)
@@ -490,5 +506,26 @@ struct PullQuote: View {
       }
     }
     .accessibilityElement(children: .combine)
+  }
+}
+
+/// Set while a sideways strip inside a story (the pictures) is being scrolled, so the story
+/// pager doesn't take the same swipe as a turn to the next story.
+enum PagerLock {
+  nonisolated(unsafe) static var held = false
+  nonisolated(unsafe) private static var release: Task<Void, Never>?
+
+  /// Held at once; let go a moment after the strip stops, so the pager's drag, which ends
+  /// after the strip settles, still sees it.
+  static func scrolling(_ isScrolling: Bool) {
+    release?.cancel()
+    if isScrolling {
+      held = true
+    } else {
+      release = Task {
+        try? await Task.sleep(for: .milliseconds(600))
+        if !Task.isCancelled { held = false }
+      }
+    }
   }
 }
