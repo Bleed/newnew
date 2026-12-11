@@ -28,7 +28,7 @@ struct SourceReaderView: View {
           HStack(spacing: 8) {
             Text("\(number)").font(Swiss.smallFigure).frame(minWidth: 22, minHeight: 22).background(Swiss.quietFill, in: Circle())
             Text(item.outlet).font(.footnote.weight(.medium))
-            Text(NewsTop.age(article?.publishedAt ?? item.publishedAt)).font(Swiss.smallFigure)
+            Text((article?.publishedAt ?? item.publishedAt).shortAgo).font(Swiss.smallFigure)
           }
           .foregroundStyle(Swiss.muted)
           VStack(alignment: .leading, spacing: Rhythm.tight) {
@@ -46,7 +46,7 @@ struct SourceReaderView: View {
           if let article, !article.paragraphs.isEmpty {
             articleBody(article)
           } else if !loading {
-            Text(item.snippet).font(.body).foregroundStyle(Swiss.ink)
+            Ingress(text: item.snippet)
           }
           if article.map({ !$0.isFull }) ?? true, !loading {
             paywallTile
@@ -59,8 +59,10 @@ struct SourceReaderView: View {
           .buttonStyle(.swissSecondary)
           .padding(.top, Rhythm.section - Rhythm.beat)
         }
+        .frame(maxWidth: Reading.measure, alignment: .leading)
         .padding(.horizontal, Swiss.pageInset)
         .padding(.bottom, 32)
+        .frame(maxWidth: .infinity)
       }
       .swissCanvas()
       .toolbar {
@@ -84,16 +86,24 @@ struct SourceReaderView: View {
   }
 
   /// Paragraphs with the page's other pictures set between them, a picture every few paragraphs.
+  /// A short first paragraph is the page's own standfirst: set as the ingress.
   private func articleBody(_ article: ExtractedArticle) -> some View {
     let every = max(3, article.paragraphs.count / max(article.pictures.count + 1, 1))
-    return VStack(alignment: .leading, spacing: Rhythm.row) {
+    let standfirst = article.paragraphs.count > 2 && (article.paragraphs.first?.count ?? 0) <= 260
+    return VStack(alignment: .leading, spacing: Reading.paragraphGap) {
       ForEach(Array(article.paragraphs.enumerated()), id: \.offset) { index, paragraph in
-        Text(paragraph)
-          .font(.body)
-          .lineSpacing(3)
-          .foregroundStyle(Swiss.ink)
-          .fixedSize(horizontal: false, vertical: true)
-          .textSelection(.enabled)
+        Group {
+          if index == 0, standfirst {
+            Ingress(text: paragraph).padding(.bottom, Rhythm.tight)
+          } else {
+            Text(paragraph)
+              .font(.body)
+              .lineSpacing(Reading.bodyLeading)
+              .foregroundStyle(Swiss.ink)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+        }
+        .textSelection(.enabled)
         let slot = (index + 1) / every - 1
         if (index + 1) % every == 0, article.pictures.indices.contains(slot) {
           let picture = article.pictures[slot]

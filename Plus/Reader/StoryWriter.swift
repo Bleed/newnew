@@ -32,8 +32,8 @@ nonisolated struct WrittenStory: Codable, Sendable, Equatable {
 
     var label: String {
       switch self {
-      case .cloud: "Apple Intelligence · Private Cloud Compute"
-      case .device: "Apple Intelligence · on this iPhone"
+      case .cloud: "Apple Intelligence in Private Cloud Compute"
+      case .device: "Apple Intelligence on this iPhone"
       }
     }
   }
@@ -341,6 +341,10 @@ nonisolated enum StoryAI {
     /// The small model sometimes starts a line "[1] The Guardian reported…": the number goes to the end.
     func sentence(_ line: String) -> String {
       var text = line.trimmingCharacters(in: .whitespaces)
+      // A list dash the model put in front of a sentence.
+      if let first = text.first, "-•*".contains(first), text.dropFirst().first == " " {
+        text = String(text.dropFirst(2))
+      }
       if let match = text.firstMatch(of: /^\[(\d+)\]\s+/) {
         text = String(text[match.range.upperBound...])
         if !text.contains("[\(match.output.1)]") { text += " [\(match.output.1)]" }
@@ -384,7 +388,10 @@ nonisolated enum StoryAI {
         guard let text = item(line) else { continue }
         let bare = text.lowercased().trimmingCharacters(in: .punctuationCharacters)
         guard !["none", "no disagreements", "n/a"].contains(bare) else { continue }
-        let kept = text.replacingOccurrences(of: #"\s*[-–—]\s*none\.?$"#, with: "", options: [.regularExpression, .caseInsensitive])
+        // "UK watchdog (FRC) - Al Jazeera: none": a line that says nobody differs.
+        guard text.range(of: #"[:\-–—]\s*none\.?$"#, options: [.regularExpression, .caseInsensitive]) == nil
+          || text.contains(" while ") else { continue }
+        let kept = text
         disagree.append(validCitations(kept, count: count))
       case .none:
         break

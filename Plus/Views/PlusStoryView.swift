@@ -26,8 +26,10 @@ struct PlusStoryView: View {
         picturesSection
         sourcesSection
       }
+      .frame(maxWidth: Reading.measure, alignment: .leading)
       .padding(.horizontal, Swiss.pageInset)
       .padding(.bottom, 32)
+      .frame(maxWidth: .infinity)
     }
     .swissCanvas()
     .navigationBarTitleDisplayMode(.inline)
@@ -82,7 +84,7 @@ struct PlusStoryView: View {
       }
       HStack(alignment: .center, spacing: 8) {
         Text(cluster.pillar.title).font(.footnote.weight(.medium))
-        Text(NewsTop.age(cluster.updatedAt)).font(Swiss.smallFigure)
+        Text(cluster.updatedAt.shortAgo).font(Swiss.smallFigure)
         Spacer(minLength: 6)
         DotChip("\(cluster.outlets.count) \(cluster.outlets.count == 1 ? "SOURCE" : "SOURCES")")
       }
@@ -95,7 +97,8 @@ struct PlusStoryView: View {
           .fixedSize(horizontal: false, vertical: true)
           .accessibilityAddTraits(.isHeader)
         if let dek = writer.story?.dek {
-          CitedText(dek, font: .title3, color: Swiss.muted)
+          Ingress(text: CitedText.plain(dek))
+            .padding(.top, Rhythm.beat - Rhythm.tight)
         }
       }
     }
@@ -124,13 +127,16 @@ struct PlusStoryView: View {
   }
 
   private func articleSection(_ story: WrittenStory) -> some View {
-    VStack(alignment: .leading, spacing: Rhythm.row) {
+    VStack(alignment: .leading, spacing: Reading.paragraphGap) {
       ForEach(Array(story.paragraphs.enumerated()), id: \.offset) { _, paragraph in
-        CitedText(paragraph, font: .body, color: Swiss.ink)
+        CitedText(paragraph, font: .body, color: Swiss.ink, lineSpacing: Reading.bodyLeading)
       }
       Text(credit(story))
         .font(.footnote)
         .foregroundStyle(Swiss.muted)
+        .lineSpacing(2)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.top, Rhythm.tight)
     }
     .padding(.top, Rhythm.section - Rhythm.beat)
   }
@@ -139,8 +145,11 @@ struct PlusStoryView: View {
     let full = story.sources.filter(\.isFull).count
     var line = "Written by \(story.engine.label) from \(story.sources.count) \(story.sources.count == 1 ? "article" : "articles")"
     if full < story.sources.count { line += " (\(full) in full)" }
-    if let note = story.note { line += ". \(note)" }
-    return line + "."
+    line += "."
+    if let note = story.note?.trimmingCharacters(in: .whitespaces), !note.isEmpty {
+      line += " " + note + (note.hasSuffix(".") ? "" : ".")
+    }
+    return line
   }
 
   @ViewBuilder
@@ -150,7 +159,7 @@ struct PlusStoryView: View {
         ForEach(story.keyPoints, id: \.self) { point in
           HStack(alignment: .firstTextBaseline, spacing: 10) {
             BulletDot(color: Swiss.ink, textStyle: .body)
-            CitedText(point, font: .body, color: Swiss.ink)
+            CitedText(point, font: .body, color: Swiss.ink, lineSpacing: Reading.listLeading)
           }
         }
       }
@@ -166,7 +175,7 @@ struct PlusStoryView: View {
             if !moment.when.isEmpty {
               Text(moment.when).font(Swiss.smallFigure).foregroundStyle(Swiss.muted)
             }
-            CitedText(moment.what, font: .subheadline, color: Swiss.ink)
+            CitedText(moment.what, font: .subheadline, color: Swiss.ink, lineSpacing: 2)
           }
         }
       }
@@ -180,7 +189,7 @@ struct PlusStoryView: View {
         ForEach(story.disagreements, id: \.self) { line in
           HStack(alignment: .firstTextBaseline, spacing: 10) {
             BulletDot(color: Swiss.orange, textStyle: .body)
-            CitedText(line, font: .body, color: Swiss.ink)
+            CitedText(line, font: .body, color: Swiss.ink, lineSpacing: Reading.listLeading)
           }
         }
       }
@@ -294,43 +303,84 @@ private struct ReaderItem: Identifiable {
   var id: String { item.url }
 }
 
-/// Text with its citations ("[2][3]") as small numbers that open the source.
+/// Long-form reading: the measure, leading and paragraph spacing of the written story and the
+/// source reader. Body text at 17 pt reads best with ~1.45 leading and paragraphs a line apart.
+enum Reading {
+  /// About 70 characters a line at body size: the column on iPad; a phone is narrower anyway.
+  static let measure: CGFloat = 640
+  static let bodyLeading: CGFloat = 5
+  static let listLeading: CGFloat = 4
+  static let paragraphGap: CGFloat = 20
+}
+
+/// The ingress (the dek under a headline): larger than the body and medium, in ink, set close,
+/// so it reads as the way into the story and not as a caption.
+struct Ingress: View {
+  let text: String
+
+  var body: some View {
+    Text(text)
+      .font(.title3.weight(.medium))
+      .tracking(-0.2)
+      .lineSpacing(5)
+      .foregroundStyle(Swiss.ink)
+      .fixedSize(horizontal: false, vertical: true)
+  }
+}
+
+/// Text with its citations ("[2][3]") as small raised numbers ("2,3") that open the source,
+/// set close to the word they follow.
 struct CitedText: View {
   let text: String
   var font: Font = .body
   var color: Color = Swiss.ink
+  var lineSpacing: CGFloat = 3
 
-  init(_ text: String, font: Font = .body, color: Color = Swiss.ink) {
+  init(_ text: String, font: Font = .body, color: Color = Swiss.ink, lineSpacing: CGFloat = 3) {
     self.text = text
     self.font = font
     self.color = color
+    self.lineSpacing = lineSpacing
   }
 
   var body: some View {
     Text(Self.attributed(text, color: color))
       .font(font)
       .foregroundStyle(color)
-      .lineSpacing(3)
+      .lineSpacing(lineSpacing)
       .fixedSize(horizontal: false, vertical: true)
       .tint(Swiss.muted)
+  }
+
+  /// The text without its citations, for places that show no numbers (the ingress, a headline).
+  static func plain(_ text: String) -> String {
+    text.replacing(/\s*\[\d+\]/, with: "")
   }
 
   static func attributed(_ text: String, color: Color) -> AttributedString {
     var out = AttributedString()
     var rest = Substring(text)
-    while let match = rest.firstMatch(of: /\s?\[(\d+)\]/) {
+    // A run of citations, "[1][3]" or "[1] [3]", becomes one raised "1,3", each number its own link.
+    while let match = rest.firstMatch(of: /(?:\s*\[\d+\])+/) {
       out += AttributedString(String(rest[..<match.range.lowerBound]))
-      let number = String(match.output.1)
-      var marker = AttributedString("\u{2009}\(number)")
-      marker.font = .caption2.monospaced()
-      marker.baselineOffset = 6
-      marker.foregroundColor = Swiss.muted
-      marker.link = URL(string: "plus-cite://\(number)")
-      out += marker
+      let numbers = String(rest[match.range]).matches(of: /\d+/).map { String($0.output) }
+      for (index, number) in numbers.enumerated() {
+        if index > 0 { out += Self.raised(",", link: nil) }
+        out += Self.raised(number, link: URL(string: "plus-cite://\(number)"))
+      }
       rest = rest[match.range.upperBound...]
     }
     out += AttributedString(String(rest))
     return out
+  }
+
+  private static func raised(_ text: String, link: URL?) -> AttributedString {
+    var marker = AttributedString(text)
+    marker.font = .caption2.monospacedDigit()
+    marker.baselineOffset = 6
+    marker.foregroundColor = Swiss.muted
+    marker.link = link
+    return marker
   }
 }
 
