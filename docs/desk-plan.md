@@ -12,8 +12,8 @@ for now; **YouTube and podcasts** come next.
 ## 1. Target and code layout
 
 - **Second app target `NewnewPlus`** in `project.yml`: bundle ID `com.svein.newnew.plus`, home
-  screen name "newnew+", its own icon (`PlusIcon`, from `Scripts/render-plus-icon.swift`: the
-  dot-face "new"/"new+" with a mint +), iOS 27, no CloudKit push, no App Store metadata. Its
+  screen name "newnew+", its own icon (`PlusIcon`, from `Scripts/render-plus-icon.swift`: newnew's
+  block-face NEW over NEW, the second line NEW+ with a mint block +), iOS 27, no CloudKit push, no App Store metadata. Its
   own SwiftData store, UserDefaults and Keychain (separate bundle ID), so nothing it does
   touches the public app's data.
 - **Shared core by compiling the same files**, not a Swift package (yet). The target compiles

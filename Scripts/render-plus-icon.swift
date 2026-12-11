@@ -1,89 +1,87 @@
 // Renders newnew+'s icon: swift Scripts/render-plus-icon.swift <output.png>
 // Then copy it to Plus/Assets.xcassets/PlusIcon.appiconset/icon-1024.png.
-// newnew's icon (render-app-icon.swift) with a mint "+" after the second "new".
+//
+// newnew's icon in the block face (`BlockFont`, Design/TopFaces.swift): NEW over NEW, near-white
+// on black, letters stretched a third taller and the lines as far apart as the letters. Here the
+// second line is NEW+, the + a block glyph of its own (a square with its corners cut away) in
+// the app's mint. Opaque, no alpha: the App Store refuses icons with one.
 
 import AppKit
 
-// As Atelier's icon, reversed: dotted letters on a dot matrix, straight on black, no border, no
-// shadow. "new" over "new", in the lower-case 5×7 face the app uses (rows 2–6 of each glyph),
-// on a square grid of faint dots; the letters are almost white.
-//
-// iOS gets full-bleed square artwork, masked by the system; the grid keeps a margin so no dot
-// is cut by the rounded corners.
-let glyphs: [Character: [String]] = [
-  "n": ["10110", "11001", "10001", "10001", "10001"],
-  "e": ["01110", "10001", "11111", "10000", "01110"],
-  "w": ["10001", "10001", "10101", "10101", "01010"],
-  "+": ["00100", "00100", "11111", "00100", "00100"],
+enum Cut {
+  case rect(CGFloat, CGFloat, CGFloat, CGFloat)
+  case across(CGFloat, CGFloat, CGFloat)
+  case down(CGFloat, CGFloat, CGFloat)
+}
+
+// The cuts of BlockFont's N, E and W (keep in step with TopFaces.swift), and a +.
+let glyphs: [Character: [Cut]] = [
+  "N": [.down(6, 0, 6), .down(4, 4, 10)],
+  "E": [.across(3.3, 4, 10), .across(6.7, 4, 10)],
+  "W": [.down(3.3, 0, 6), .down(6.7, 0, 6)],
+  // Its arm across is 2.4 units tall, so stretched a third it is as thick as the 3.2 going down.
+  "+": [.rect(0, 0, 3.4, 3.8), .rect(6.6, 0, 10, 3.8), .rect(0, 6.2, 3.4, 10), .rect(6.6, 6.2, 10, 10)],
 ]
-let lines = ["new", "new+"]
+let slit: CGFloat = 0.5, gap: CGFloat = 1.2, stretchY: CGFloat = 4 / 3
+let lines = ["NEW", "NEW+"]
 
-/// Lit cells: each line is its glyphs with one blank column between, the lines one blank row
-/// apart, centred on an n × n grid.
-nonisolated(unsafe) var plus = Set<[Int]>()
+/// A cut edge on the cell's edge runs past it.
+func past(_ v: CGFloat) -> CGFloat { v <= 0 ? -1 : v >= 10 ? 11 : v }
 
-func litCells(gridSize n: Int) -> Set<[Int]> {
-  let width = lines.map { $0.count * 6 - 1 }.max()!
-  let height = lines.count * 6 - 1
-  let left = (n - width) / 2, top = (n - height) / 2
-  var cells = Set<[Int]>()
-  for (lineIndex, line) in lines.enumerated() {
-    for (glyphIndex, character) in line.enumerated() {
-      for (row, bits) in glyphs[character]!.enumerated() {
-        for (column, bit) in bits.enumerated() where bit == "1" {
-          let cell = [top + lineIndex * 6 + row, left + glyphIndex * 6 + column]
-          cells.insert(cell)
-          if character == "+" { plus.insert(cell) }
-        }
-      }
+/// One glyph in cell units (10 × 10), stretched down by `stretchY`, slits kept `slit` thick.
+func glyph(_ character: Character) -> CGPath {
+  let cuts = CGMutablePath()
+  let across = slit / stretchY
+  for cut in glyphs[character]! {
+    switch cut {
+    case .rect(let x0, let y0, let x1, let y1):
+      cuts.addRect(CGRect(x: past(x0), y: past(y0), width: past(x1) - past(x0), height: past(y1) - past(y0)))
+    case .across(let y, let x0, let x1):
+      cuts.addRect(CGRect(x: past(x0), y: y - across / 2, width: past(x1) - past(x0), height: across))
+    case .down(let x, let y0, let y1):
+      cuts.addRect(CGRect(x: x - slit / 2, y: past(y0), width: slit, height: past(y1) - past(y0)))
     }
   }
-  return cells
+  let block = CGPath(rect: CGRect(x: 0, y: 0, width: 10, height: 10), transform: nil)
+  var stretch = CGAffineTransform(scaleX: 1, y: stretchY)
+  return block.subtracting(cuts).copy(using: &stretch)!
 }
 
 func render(size: CGFloat, to path: String) {
   let px = Int(size)
-  let rep = NSBitmapImageRep(
-    bitmapDataPlanes: nil, pixelsWide: px, pixelsHigh: px, bitsPerSample: 8, samplesPerPixel: 4,
-    hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
-  NSGraphicsContext.saveGraphicsState()
-  let ctx = NSGraphicsContext(bitmapImageRep: rep)!
-  NSGraphicsContext.current = ctx
-  let cg = ctx.cgContext
-  let tile = CGRect(x: 0, y: 0, width: size, height: size)
-  cg.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
-  cg.fill(tile)
-  // The dots keep clear of the mask's rounded corners.
-  let field = tile.insetBy(dx: size * 0.09, dy: size * 0.09)
-
-  // 23 columns of letters ("new+") and 11 rows (two lines), on a 25 × 25 grid.
-  let n = 25
-  let lit = litCells(gridSize: n)
-  let pitch = field.width / CGFloat(n)
-  let dot = pitch * 0.82
-  // The app's dark-mode ink (0xF5F5F5) and its unlit dots (ink at 14 %, a touch more than on
-  // white so they still read on black).
-  let ink = CGColor(red: 0.961, green: 0.961, blue: 0.961, alpha: 1)
-  let faint = CGColor(red: 1, green: 1, blue: 1, alpha: 0.14)
-  // Swiss.mint (0x7FD6B0).
-  let mint = CGColor(red: 0x7F / 255.0, green: 0xD6 / 255.0, blue: 0xB0 / 255.0, alpha: 1)
-  for row in 0..<n {
-    for column in 0..<n {
-      cg.setFillColor(plus.contains([row, column]) ? mint : lit.contains([row, column]) ? ink : faint)
-      let x = field.minX + (CGFloat(column) + 0.5) * pitch - dot / 2
-      let y = field.maxY - (CGFloat(row) + 0.5) * pitch - dot / 2
-      cg.fillEllipse(in: CGRect(x: x, y: y, width: dot, height: dot))
-    }
-  }
-  NSGraphicsContext.restoreGraphicsState()
-  // Saved opaque: App Store Connect rejects an app icon with an alpha channel.
-  let opaque = CGContext(
+  let cg = CGContext(
     data: nil, width: px, height: px, bitsPerComponent: 8, bytesPerRow: 0,
     space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
-  opaque.draw(rep.cgImage!, in: CGRect(x: 0, y: 0, width: px, height: px))
-  let destination = CGImageDestinationCreateWithURL(URL(fileURLWithPath: path) as CFURL, "public.png" as CFString, 1, nil)!
-  CGImageDestinationAddImage(destination, opaque.makeImage()!, nil)
-  CGImageDestinationFinalize(destination)
+  cg.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
+  cg.fill(CGRect(x: 0, y: 0, width: size, height: size))
+  // Flip so y runs down, as the face is drawn.
+  cg.translateBy(x: 0, y: size)
+  cg.scaleBy(x: 1, y: -1)
+
+  let widest = lines.map { CGFloat($0.count) * 10 + gap * CGFloat($0.count - 1) }.max()!
+  let lineHeight = 10 * stretchY
+  let tall = CGFloat(lines.count) * lineHeight + gap * CGFloat(lines.count - 1)
+  // The same margin as newnew's icon leaves at its widest line, scaled to the longer line.
+  let unit = size * 0.72 / widest
+  let left = (size - widest * unit) / 2, top = (size - tall * unit) / 2
+  let ink = CGColor(red: 0.98, green: 0.98, blue: 0.98, alpha: 1)
+  let mint = CGColor(red: 0x7F / 255, green: 0xD6 / 255, blue: 0xB0 / 255, alpha: 1)
+
+  for (row, line) in lines.enumerated() {
+    for (column, character) in line.enumerated() {
+      var place = CGAffineTransform(scaleX: unit, y: unit)
+        .concatenating(CGAffineTransform(
+          translationX: left + CGFloat(column) * (10 + gap) * unit,
+          y: top + CGFloat(row) * (lineHeight + gap) * unit))
+      cg.addPath(glyph(character).copy(using: &place)!)
+      cg.setFillColor(character == "+" ? mint : ink)
+      cg.fillPath()
+    }
+  }
+
+  let image = cg.makeImage()!
+  let rep = NSBitmapImageRep(cgImage: image)
+  try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path))
 }
 
-render(size: 1024, to: CommandLine.arguments[1])
+render(size: 1024, to: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "icon-1024.png")
