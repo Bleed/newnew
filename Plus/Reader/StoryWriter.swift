@@ -164,8 +164,9 @@ nonisolated enum StoryAI {
   }
 
   /// `plus.deviceOnly` (UserDefaults, or `-plus.deviceOnly YES` at launch): never the cloud model.
+  /// Without `PCC` (device builds until the entitlement is granted) making the model would crash.
   static var cloudAvailable: Bool {
-    #if canImport(FoundationModels)
+    #if canImport(FoundationModels) && PCC
       !UserDefaults.standard.bool(forKey: "plus.deviceOnly") && PrivateCloudComputeLanguageModel().isAvailable
     #else
       false

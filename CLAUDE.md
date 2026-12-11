@@ -48,7 +48,8 @@ never on the App Store (Xcode or internal TestFlight). It compiles the same `New
 `#else` branch unchanged. Its story page reads every outlet's full text (`ArticleExtractor`,
 the owner's own logins through a sign-in web view, never paywall tricks) and Apple
 Intelligence writes one cited story (`StoryWriter`: Private Cloud Compute first, which needs
-the `com.apple.developer.private-cloud-compute` entitlement or the app crashes; else the
+the `com.apple.developer.private-cloud-compute` entitlement or the app crashes; the team's App ID
+doesn't have it yet, so only Simulator builds carry it and compile `PCC`, devices write on the iPhone; else the
 device model with permissive guardrails; `-plus.deviceOnly YES` forces the device). Plan:
 docs/desk-plan.md. Build: `xcodebuild -scheme NewnewPlus`.
 
