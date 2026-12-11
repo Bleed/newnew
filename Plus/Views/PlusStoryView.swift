@@ -127,10 +127,10 @@ struct PlusStoryView: View {
   @ViewBuilder
   private var statusSection: some View {
     switch writer.phase {
-    case .reading(let done, let total):
-      status(chip: "READING \(done)/\(total)", text: "Reading every outlet's article in full.")
-    case .writing(let engine):
-      status(chip: "WRITING", text: "\(engine.label) is writing the story from \(writer.sources.count) \(writer.sources.count == 1 ? "article" : "articles").")
+    case .reading where writer.willWrite, .writing:
+      // What it's doing, step by step, with the text as it comes (an already written story
+      // being refreshed shows nothing).
+      WorkSteps(writer: writer).padding(.top, Rhythm.tight)
     case .failed(let reason):
       Text(reason).font(.footnote).foregroundStyle(Swiss.muted)
     default:
@@ -527,5 +527,134 @@ enum PagerLock {
         if !Task.isCancelled { held = false }
       }
     }
+  }
+}
+
+/// The writer at work, step by step: each article read (with its length, or why only its
+/// headline), Private Cloud Compute asked, the notes on each article as they're written, then
+/// the story itself with its words so far.
+struct WorkSteps: View {
+  let writer: StoryWriter
+
+  private enum State { case waiting, running, done, skipped }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: Rhythm.beat) {
+      step(reading ? .running : .done, reading ? "Reading \(writer.sources.count) \(plural("article", writer.sources.count))" : "Read \(readCount) of \(writer.sources.count) in full") {
+        ForEach(Array(writer.sources.enumerated()), id: \.offset) { index, item in
+          sourceLine(index + 1, item)
+        }
+      }
+      if case .writing(let engine) = writer.phase {
+        if engine == .cloud || writer.handedOver {
+          step(writer.handedOver ? .skipped : .running,
+               writer.handedOver ? "Private Cloud Compute declined: writing on this iPhone" : "Private Cloud Compute is reading every article whole") { EmptyView() }
+        }
+        if engine == .device {
+          let full = writer.sources.indices.filter { isFull($0 + 1) }
+          let notesDone = full.allSatisfy { writer.noted.contains($0 + 1) }
+          step(notesDone ? .done : .running, "Taking notes on \(full.count) \(plural("article", full.count))") {
+            ForEach(full, id: \.self) { index in
+              if let text = writer.notes[index + 1] {
+                noteLine(index + 1, writer.sources[index].outlet, text, done: writer.noted.contains(index + 1))
+              }
+            }
+          }
+          if notesDone { writingStep }
+        } else {
+          writingStep
+        }
+      }
+    }
+    .padding(18)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(Swiss.quietFill, in: .rect(cornerRadius: 18))
+    .animation(.smooth(duration: 0.25), value: writer.notes.count)
+    .animation(.smooth(duration: 0.25), value: writer.phase)
+  }
+
+  @ViewBuilder
+  private var writingStep: some View {
+    let words = writer.story.map { story in
+      ([story.short ?? ""] + story.paragraphs).reduce(0) { $0 + $1.split(separator: " ").count }
+    } ?? 0
+    step(.running, words > 0 ? "Writing the story · \(words) words" : "Writing the story") { EmptyView() }
+  }
+
+  private var reading: Bool { if case .reading = writer.phase { true } else { false } }
+
+  private var readCount: Int { writer.sources.indices.filter { isFull($0 + 1) }.count }
+
+  private func isFull(_ number: Int) -> Bool {
+    writer.article(for: writer.sources[number - 1])?.isFull == true
+  }
+
+  private func plural(_ word: String, _ count: Int) -> String { count == 1 ? word : word + "s" }
+
+  private func sourceLine(_ number: Int, _ item: ArticleItem) -> some View {
+    let article = writer.article(for: item)
+    let failed = writer.failures.contains(item.url)
+    let detail: String = if let article, article.isFull {
+      "\(article.wordCount.formatted()) words"
+    } else if article != nil || failed {
+      "headline only"
+    } else {
+      "reading…"
+    }
+    return HStack(alignment: .firstTextBaseline, spacing: 8) {
+      Text("\(number)").font(.caption2.monospacedDigit()).foregroundStyle(Swiss.muted).frame(minWidth: 14, alignment: .trailing)
+      Text(item.outlet).font(.footnote.weight(.medium)).foregroundStyle(article?.isFull == true ? Swiss.ink : Swiss.muted)
+      Text(detail).font(.footnote).foregroundStyle(Swiss.muted)
+    }
+    .lineLimit(1)
+  }
+
+  /// The notes as the model writes them: the newest line in ink, the rest quiet.
+  private func noteLine(_ number: Int, _ outlet: String, _ text: String, done: Bool) -> some View {
+    let lines = text.components(separatedBy: .newlines)
+      .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "-•* ").union(.whitespaces)) }
+      .filter { !$0.isEmpty }
+    return VStack(alignment: .leading, spacing: 3) {
+      Text(outlet).font(.footnote.weight(.medium)).foregroundStyle(done ? Swiss.muted : Swiss.ink)
+      if let latest = lines.last {
+        Text(done ? (lines.first ?? latest) : latest)
+          .font(.footnote)
+          .foregroundStyle(done ? Swiss.muted : Swiss.ink)
+          .lineLimit(2)
+          .contentTransition(.opacity)
+      }
+    }
+    .padding(.leading, 22)
+  }
+
+  private func step<Content: View>(_ state: State, _ title: String, @ViewBuilder content: () -> Content) -> some View {
+    VStack(alignment: .leading, spacing: Rhythm.tight) {
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
+        indicator(state).frame(width: 14)
+        Text(title).font(.subheadline.weight(.medium)).foregroundStyle(state == .waiting ? Swiss.muted : Swiss.ink)
+          .contentTransition(.numericText())
+      }
+      content()
+    }
+  }
+
+  @ViewBuilder
+  private func indicator(_ state: State) -> some View {
+    switch state {
+    case .done: Image(systemName: "checkmark").font(.caption.weight(.medium)).foregroundStyle(Swiss.ink)
+    case .skipped: Image(systemName: "arrow.turn.down.right").font(.caption).foregroundStyle(Swiss.muted)
+    case .waiting: Circle().stroke(Swiss.muted, lineWidth: 1).frame(width: 7, height: 7)
+    case .running: Circle().fill(Swiss.ink).frame(width: 7, height: 7).modifier(Pulse())
+    }
+  }
+}
+
+/// A slow breathing dot for the step that's running.
+private struct Pulse: ViewModifier {
+  @State private var dim = false
+  func body(content: Content) -> some View {
+    content
+      .opacity(dim ? 0.25 : 1)
+      .onAppear { withAnimation(.easeInOut(duration: 0.7).repeatForever(autoreverses: true)) { dim = true } }
   }
 }

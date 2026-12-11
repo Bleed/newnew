@@ -82,6 +82,14 @@ nonisolated struct WrittenStory: Codable, Sendable, Equatable {
   private(set) var story: WrittenStory?
   /// The articles written from, numbered as cited.
   private(set) var sources: [ArticleItem] = []
+  /// The device model's notes on each article by its number, as they're written; with
+  /// `noted`, the ones finished.
+  private(set) var notes: [Int: String] = [:]
+  private(set) var noted: Set<Int> = []
+  /// Private Cloud Compute declined or failed, and this iPhone took over.
+  private(set) var handedOver = false
+  /// This run writes the story (none kept yet, or a rewrite), not only refreshes its articles.
+  private(set) var willWrite = false
 
   /// Written articles, at most this many outlets: enough for every side, small enough to read.
   static let maxSources = 8
@@ -110,7 +118,11 @@ nonisolated struct WrittenStory: Codable, Sendable, Equatable {
       return
     }
     let key = Self.storyKey(cluster, count: picked.count)
+    notes = [:]
+    noted = []
+    handedOver = false
     if !rewrite, let cached: WrittenStory = PlusCache.load(.stories, key: key) { story = cached }
+    willWrite = rewrite || story == nil
 
     // Every article, in parallel; each shows as it arrives.
     phase = .reading(done: 0, of: picked.count)
@@ -149,7 +161,15 @@ nonisolated struct WrittenStory: Codable, Sendable, Equatable {
         WrittenStory.Source(number: index + 1, outlet: item.outlet, title: item.title, url: item.url, isFull: inputs[index].isFull)
       }
       var written = try await StoryAI.write(inputs) { [weak self] engine in
+        if engine == .device { self?.handedOver = true }
         self?.phase = .writing(engine)
+      } noting: { [weak self] note in
+        switch note {
+        case .writing(let number, let text): self?.notes[number] = text
+        case .done(let number, let text):
+          self?.notes[number] = text
+          self?.noted.insert(number)
+        }
       } partial: { [weak self] draft in
         // The story as it's written: headline, short version and paragraphs appear as they come.
         var draft = draft
@@ -171,6 +191,13 @@ nonisolated struct WrittenStory: Codable, Sendable, Equatable {
 /// The writing itself, Apple Intelligence only (no paid APIs): the Private Cloud Compute model
 /// when this iPhone can use it, else the model on the device.
 nonisolated enum StoryAI {
+  /// The device model's notes on one article, as they're written: shown while it works.
+  enum Note: Sendable {
+    /// Notes so far on article `number` (it may still be writing them).
+    case writing(number: Int, text: String)
+    case done(number: Int, text: String)
+  }
+
   struct SourceText: Sendable {
     var number: Int
     /// The article's link: the key its notes are kept under.
@@ -256,6 +283,7 @@ nonisolated enum StoryAI {
   static func write(
     _ sources: [SourceText],
     progress: @MainActor @escaping (WrittenStory.Engine) -> Void,
+    noting: @MainActor @escaping (Note) -> Void = { _ in },
     partial: @MainActor @escaping (WrittenStory) -> Void = { _ in }
   ) async throws -> WrittenStory {
     #if canImport(FoundationModels)
@@ -270,7 +298,7 @@ nonisolated enum StoryAI {
         }
         await progress(.device)
       }
-      var story = try await writeOnDevice(sources, partial: partial)
+      var story = try await writeOnDevice(sources, noting: noting, partial: partial)
       story.note = note
       return story
     #else
@@ -301,7 +329,9 @@ nonisolated enum StoryAI {
     /// The device model's context is small: each article is boiled down to its facts first, then
     /// the story is written from those. Permissive guardrails: the default ones refuse much
     /// hard news (see Rule 3 in CLAUDE.md).
-    static func writeOnDevice(_ sources: [SourceText], partial: @MainActor @escaping (WrittenStory) -> Void) async throws -> WrittenStory {
+    static func writeOnDevice(
+      _ sources: [SourceText], noting: @MainActor @escaping (Note) -> Void, partial: @MainActor @escaping (WrittenStory) -> Void
+    ) async throws -> WrittenStory {
       let model = SystemLanguageModel(guardrails: .permissiveContentTransformations)
       var facts: [String] = []
       for source in sources {
@@ -313,6 +343,7 @@ nonisolated enum StoryAI {
         let notesKey = "\(source.url)|\(source.text.count)"
         if !source.url.isEmpty, let kept: String = PlusCache.load(.facts, key: notesKey) {
           facts.append("[\(source.number)] \(source.outlet): \(source.title)\n" + kept)
+          await noting(.done(number: source.number, text: kept))
           continue
         }
         var length = 6_000
@@ -323,13 +354,23 @@ nonisolated enum StoryAI {
             with who said them. Short lines, no opinions.
             """)
           do {
-            let response = try await session.respond(to: """
+            // Streamed, so the notes show as they're written.
+            var text = ""
+            var shown = Date.distantPast
+            await noting(.writing(number: source.number, text: ""))
+            for try await snapshot in session.streamResponse(to: """
               Article: \(source.title)
               \(source.text.prefix(length))
 
               List its 4 to 6 most important facts, one per line, each starting with "- ".
-              """)
-            found = response.content
+              """) {
+              text = snapshot.content
+              if Date.now.timeIntervalSince(shown) > 0.15 {
+                shown = .now
+                await noting(.writing(number: source.number, text: text))
+              }
+            }
+            found = text
           } catch LanguageModelSession.GenerationError.exceededContextWindowSize {
             length /= 2
           } catch {
@@ -340,6 +381,7 @@ nonisolated enum StoryAI {
           .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "-•* ").union(.whitespaces)) }.filter { !$0.isEmpty }
         let notes = lines.prefix(6).map { "- \($0)" }.joined(separator: "\n")
         if found != nil, !source.url.isEmpty { PlusCache.save(notes, .facts, key: notesKey) }
+        await noting(.done(number: source.number, text: notes))
         facts.append("[\(source.number)] \(source.outlet): \(source.title)\n" + notes)
       }
       let session = LanguageModelSession(model: model, instructions: instructions)
