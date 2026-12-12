@@ -21,8 +21,21 @@ struct PublisherPageView: View {
 
   var body: some View {
     WebPage(url: url, state: page)
-      // The controls float over the page, which scrolls on behind them.
-      .overlay(alignment: .top) { topControls }
+      // The controls float over the page, which scrolls under them; once it has scrolled, the
+      // page fades out under the top row so the site's name stays readable.
+      .overlay(alignment: .top) {
+        ZStack(alignment: .top) {
+          LinearGradient(
+            stops: [.init(color: Swiss.canvas, location: 0), .init(color: Swiss.canvas, location: 0.55),
+                    .init(color: Swiss.canvas.opacity(0), location: 1)],
+            startPoint: .top, endPoint: .bottom)
+            .frame(height: 84)
+            .opacity(page.scrolled ? 1 : 0)
+            .animation(.easeInOut(duration: 0.25), value: page.scrolled)
+            .allowsHitTesting(false)
+          topControls
+        }
+      }
       .overlay(alignment: .bottom) {
         if showsPanel {
           panel
@@ -68,14 +81,10 @@ struct PublisherPageView: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Done")
       Spacer(minLength: 8)
-      // On a small glass pill, so the name stays readable over the page scrolling behind it.
       Text(Self.site(current))
-        .font(.subheadline.weight(.medium))
+        .font(.body.weight(.medium))
         .foregroundStyle(Swiss.ink)
         .lineLimit(1)
-        .padding(.horizontal, 14)
-        .frame(height: 36)
-        .glassEffect(.regular, in: .capsule)
       Spacer(minLength: 8)
       Menu {
         Button {
@@ -297,10 +306,11 @@ private struct PageMenuIcon: View {
   }
 }
 
-/// What the page view shows: its address and whether it can go back.
+/// What the page view shows: its address, whether it can go back, and whether it has scrolled.
 @MainActor @Observable final class PageState {
   var url: URL?
   var canGoBack = false
+  var scrolled = false
   @ObservationIgnored weak var webView: WKWebView?
 }
 
@@ -337,6 +347,12 @@ private struct WebPage: UIViewRepresentable {
         },
         view.observe(\.canGoBack, options: [.initial, .new]) { [weak self] view, _ in
           MainActor.assumeIsolated { self?.state.canGoBack = view.canGoBack }
+        },
+        view.scrollView.observe(\.contentOffset, options: [.new]) { [weak self] scroll, _ in
+          MainActor.assumeIsolated {
+            let scrolled = scroll.contentOffset.y + scroll.adjustedContentInset.top > 4
+            if self?.state.scrolled != scrolled { self?.state.scrolled = scrolled }
+          }
         },
       ]
     }
