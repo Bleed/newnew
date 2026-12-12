@@ -440,7 +440,7 @@ nonisolated enum StoryAI {
       case .disagree:
         guard let text = item(line) else { continue }
         let bare = text.lowercased().trimmingCharacters(in: .punctuationCharacters)
-        guard !["none", "no disagreements", "n/a"].contains(bare) else { continue }
+        guard !["none", "no disagreements", "n/a"].contains(bare), !StoryAnalyst.saysNone(text) else { continue }
         // "UK watchdog (FRC) - Al Jazeera: none": a line that says nobody differs.
         guard text.range(of: #"[:\-–—]\s*none\.?$"#, options: [.regularExpression, .caseInsensitive]) == nil
           || text.contains(" while ") else { continue }

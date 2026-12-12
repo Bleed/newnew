@@ -16,6 +16,10 @@ struct PlusStoryView: View {
   @State private var expanded = false
   /// The work card shows "written" for a moment; bumped to show it again.
   @State private var showsDone = false
+  /// "More details": written only when asked.
+  @State private var analyst = StoryAnalyst()
+  /// The pictures shown full screen, from this one.
+  @State private var gallery: GalleryStart?
   @State private var doneShown = 0
 
   init(cluster: StoryCluster, upNext: [StoryCluster] = []) {
@@ -30,6 +34,7 @@ struct PlusStoryView: View {
     ScrollView {
       VStack(alignment: .leading, spacing: Rhythm.beat) {
         leadSection
+        mediaRow
         statusSection
         if let story = writer.story {
           articleSection(story)
@@ -42,9 +47,12 @@ struct PlusStoryView: View {
         }
         if let story = writer.story {
           timelineSection(story)
-          disagreeSection(story)
+          // More details says where they differ at length; the brief's lines would repeat it.
+          if analyst.analysis?.differ.isEmpty != false { disagreeSection(story) }
         }
+        detailsSection
         picturesSection
+        originalLink
         sourcesSection
       }
       .frame(maxWidth: Reading.measure, alignment: .leading)
@@ -106,10 +114,14 @@ struct PlusStoryView: View {
         }
       }
     }
+    .fullScreenCover(item: $gallery) { start in
+      PictureGallery(pictures: allPictures.map { ($0.picture, $0.outlet) }, start: start.index)
+    }
     .sheet(item: $reading) { item in
       SourceReaderView(item: item.item, number: number(of: item.item), initial: writer.article(for: item.item))
     }
     .onAppear {
+      analyst.load(cluster)
       if writer.story != nil, !isWorking { doneShown += 1 }
       StoryDesk.shared.open(cluster)
       StoryDesk.shared.prewrite(upNext)
@@ -144,6 +156,8 @@ struct PlusStoryView: View {
           .foregroundStyle(Swiss.ink)
           .fixedSize(horizontal: false, vertical: true)
           .accessibilityAddTraits(.isHeader)
+        // The lead article's own headline, linked: the way to the main article.
+        HeadlineCredit(article: lead)
         if let short = writer.story?.short {
           // The story at a glance, cited: the first thing to read.
           CitedText(short, font: Ingress.font, color: Swiss.ink, lineSpacing: Ingress.leading)
@@ -159,6 +173,31 @@ struct PlusStoryView: View {
             .padding(.top, Rhythm.beat - Rhythm.tight)
         }
       }
+    }
+  }
+
+  /// Videos and podcast episodes on this story, folded into one row (as the public app does).
+  @ViewBuilder
+  private var mediaRow: some View {
+    let media = cluster.sortedArticles.filter(\.isMedia)
+    if !media.isEmpty {
+      MediaFold(media: media) { url in
+        LinkOpener.open(url) { LinkOpener.presentInApp(url) }
+      }
+    }
+  }
+
+  /// The main article at its publisher, the page's one black pill.
+  @ViewBuilder
+  private var originalLink: some View {
+    if let lead, let url = URL(string: lead.url) {
+      Button {
+        LinkOpener.open(url) { LinkOpener.presentInApp(url) }
+      } label: {
+        Label("Read at \(lead.outlet)", systemImage: "arrow.up.right")
+      }
+      .buttonStyle(.swissPrimary)
+      .padding(.top, Rhythm.section - Rhythm.beat)
     }
   }
 
@@ -265,6 +304,150 @@ struct PlusStoryView: View {
     }
   }
 
+  // MARK: More details
+
+  /// The original app's deeper read, from the articles' text: the coverage spectrum at once,
+  /// then (on a tap) each outlet's angle, what they agree on, where they differ, the
+  /// background, a timeline and what isn't known yet.
+  @ViewBuilder
+  private var detailsSection: some View {
+    if let analysis = analyst.analysis, !analysis.isEmpty || analyst.isWorking {
+      VStack(alignment: .leading, spacing: Rhythm.section) {
+        HStack(alignment: .center) {
+          Eyebrow("More details")
+          Spacer()
+          if analyst.isWorking { WritingChip().frame(height: 26) }
+        }
+        if cluster.outlets.count > 1 { CoverageSpectrumCard(cluster: cluster) }
+        analysisBody(analysis)
+        if !analyst.isWorking {
+          Text("Analysed by \(analysis.engine.label) from the articles' text.")
+            .font(.footnote)
+            .foregroundStyle(Swiss.muted)
+        }
+      }
+      .padding(.top, Rhythm.section - Rhythm.beat)
+      .transition(.opacity)
+    } else if analyst.isWorking {
+      VStack(alignment: .leading, spacing: Rhythm.section) {
+        HStack { Eyebrow("More details"); Spacer(); WritingChip().frame(height: 26) }
+        if cluster.outlets.count > 1 { CoverageSpectrumCard(cluster: cluster) }
+      }
+      .padding(.top, Rhythm.section - Rhythm.beat)
+    } else if writer.story != nil || !writer.sources.isEmpty {
+      VStack(alignment: .leading, spacing: Rhythm.tight) {
+        Button {
+          Task { await analyst.run(cluster, writer: writer) }
+        } label: {
+          Label("More details", systemImage: "text.magnifyingglass")
+        }
+        .buttonStyle(.swissSecondary)
+        // One model at a time: the brief first (the phone warms with two).
+        .disabled(isWorking)
+        Text(cluster.outlets.count > 1
+          ? "How each outlet tells it, where they agree and differ, the background and what isn't known yet."
+          : "The angle, the background, a timeline and what isn't known yet.")
+          .font(.footnote)
+          .foregroundStyle(Swiss.muted)
+          .fixedSize(horizontal: false, vertical: true)
+        if case .failed(let reason) = analyst.phase {
+          Text(reason).font(.footnote).foregroundStyle(Swiss.muted)
+        }
+      }
+      .padding(.top, Rhythm.section - Rhythm.beat)
+    }
+  }
+
+  /// Three levels: each outlet's angle in the news serif (what to read first); what they share
+  /// and where they differ in ink on a tile; background, timeline and open questions in grey.
+  @ViewBuilder
+  private func analysisBody(_ analysis: StoryAnalysis) -> some View {
+    if !analysis.angles.isEmpty {
+      VStack(alignment: .leading, spacing: Rhythm.row) {
+        Text(analysis.angles.count == 1 ? "How it's told" : "How each outlet tells it")
+          .font(.footnote.weight(.medium)).foregroundStyle(Swiss.muted)
+        ForEach(analysis.angles, id: \.self) { angle in
+          Button {
+            if let item = source(angle.number) { reading = ReaderItem(item: item) }
+          } label: {
+            VStack(alignment: .leading, spacing: Rhythm.tight) {
+              HStack(spacing: 8) {
+                Text("\(angle.number)")
+                  .font(Swiss.smallFigure)
+                  .frame(minWidth: 22, minHeight: 22)
+                  .background(Swiss.quietFill, in: Circle())
+                Text(angle.outlet).font(.footnote.weight(.medium))
+                Image(systemName: "arrow.up.right").font(.caption2)
+              }
+              .foregroundStyle(Swiss.muted)
+              Text(angle.focus)
+                .font(Swiss.headline(20, relativeTo: .headline))
+                .foregroundStyle(Swiss.ink)
+                .multilineTextAlignment(.leading)
+                .lineSpacing(2)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(.rect)
+          }
+          .buttonStyle(.plain)
+        }
+      }
+    }
+    if !analysis.agree.isEmpty || !analysis.differ.isEmpty {
+      VStack(alignment: .leading, spacing: Rhythm.section - Rhythm.tight) {
+        bullets("What they agree on", analysis.agree, dot: Swiss.ink, text: Swiss.ink, font: .body)
+        bullets("Where they differ", analysis.differ, dot: Swiss.orange, text: Swiss.ink, font: .body)
+      }
+      .padding(18)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(Swiss.tile, in: .rect(cornerRadius: 18))
+    }
+    bullets("Background", analysis.context, dot: Swiss.muted, text: Swiss.ink.opacity(0.75), font: .subheadline)
+    if !analysis.timeline.isEmpty {
+      VStack(alignment: .leading, spacing: Rhythm.beat) {
+        Text("Timeline").font(.footnote.weight(.medium)).foregroundStyle(Swiss.muted)
+        VStack(alignment: .leading, spacing: 0) {
+          ForEach(Array(analysis.timeline.enumerated()), id: \.offset) { index, moment in
+            HStack(alignment: .top, spacing: 12) {
+              // A thin line through the dots, ending at the last.
+              VStack(spacing: 0) {
+                Circle().fill(Swiss.ink).frame(width: 7, height: 7).padding(.top, 6)
+                if index < analysis.timeline.count - 1 {
+                  Rectangle().fill(Swiss.muted.opacity(0.35)).frame(width: 1)
+                }
+              }
+              .frame(width: 7)
+              VStack(alignment: .leading, spacing: 2) {
+                if !moment.when.isEmpty {
+                  Text(moment.when.uppercased()).font(Swiss.smallFigure).foregroundStyle(Swiss.muted)
+                }
+                CitedText(moment.what, font: .subheadline, color: Swiss.ink.opacity(0.75), lineSpacing: 2)
+              }
+              .padding(.bottom, Rhythm.beat)
+            }
+          }
+        }
+      }
+    }
+    bullets("Not known yet", analysis.unknown, dot: Swiss.muted, text: Swiss.muted, font: .subheadline)
+  }
+
+  @ViewBuilder
+  private func bullets(_ title: String, _ lines: [String], dot: Color, text: Color, font: Font) -> some View {
+    if !lines.isEmpty {
+      VStack(alignment: .leading, spacing: Rhythm.beat) {
+        Text(title).font(.footnote.weight(.medium)).foregroundStyle(Swiss.muted)
+        ForEach(lines, id: \.self) { line in
+          HStack(alignment: .firstTextBaseline, spacing: 10) {
+            BulletDot(color: dot, textStyle: font == .body ? .body : .subheadline)
+            CitedText(line, font: font, color: text, lineSpacing: font == .body ? Reading.listLeading : 2)
+          }
+        }
+      }
+    }
+  }
+
   /// A feed's intro, when it says more than its headline.
   private func intro(_ item: ArticleItem) -> String? {
     let text = item.snippet.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -350,6 +533,9 @@ struct PlusStoryView: View {
             ForEach(pictures, id: \.picture) { entry in
               VStack(alignment: .leading, spacing: Rhythm.tight) {
                 PlusPicture(url: entry.picture.url, aspect: 4 / 3, radius: 14)
+                  .contentShape(.rect)
+                  .onTapGesture { gallery = GalleryStart(index: pictures.firstIndex(of: entry) ?? 0) }
+                  .accessibilityAddTraits(.isButton)
                 Text([entry.picture.caption, entry.outlet].compactMap { $0 }.joined(separator: " · "))
                   .font(.caption)
                   .foregroundStyle(Swiss.muted)
@@ -441,6 +627,64 @@ struct PlusStoryView: View {
   }
 
   private func number(of item: ArticleItem) -> Int { (writer.sources.firstIndex { $0.url == item.url } ?? 0) + 1 }
+}
+
+private struct GalleryStart: Identifiable {
+  let index: Int
+  var id: Int { index }
+}
+
+/// The story's pictures full screen on black, swiped through, each fitted whole with its
+/// caption and outlet; tap or swipe down to close.
+private struct PictureGallery: View {
+  let pictures: [(picture: ExtractedArticle.Picture, outlet: String)]
+  @State var selection: Int
+  @Environment(\.dismiss) private var dismiss
+
+  init(pictures: [(picture: ExtractedArticle.Picture, outlet: String)], start: Int) {
+    self.pictures = pictures
+    _selection = State(initialValue: start)
+  }
+
+  var body: some View {
+    ZStack(alignment: .topTrailing) {
+      Color.black.ignoresSafeArea()
+      TabView(selection: $selection) {
+        ForEach(Array(pictures.enumerated()), id: \.offset) { index, entry in
+          VStack(alignment: .leading, spacing: Rhythm.beat) {
+            Spacer(minLength: 0)
+            PlusPicture(url: entry.picture.url, aspect: nil, radius: 0)
+            Text([entry.picture.caption, entry.outlet].compactMap { $0 }.joined(separator: " · "))
+              .font(.footnote)
+              .foregroundStyle(.white.opacity(0.75))
+              .padding(.horizontal, Swiss.pageInset)
+              .lineLimit(4)
+            Spacer(minLength: 0)
+          }
+          .tag(index)
+        }
+      }
+      .tabViewStyle(.page(indexDisplayMode: .never))
+      .ignoresSafeArea(edges: .horizontal)
+      VStack(alignment: .trailing, spacing: 0) {
+        Button("Close", systemImage: "xmark") { dismiss() }
+          .labelStyle(.iconOnly)
+          .buttonStyle(.roundIcon)
+          .environment(\.colorScheme, .dark)
+        Spacer()
+        Text("\(selection + 1) / \(pictures.count)")
+          .font(Swiss.smallFigure)
+          .foregroundStyle(.white.opacity(0.6))
+          .padding(.bottom, 8)
+          .frame(maxWidth: .infinity)
+      }
+      .padding(.horizontal, Swiss.pageInset)
+    }
+    .gesture(DragGesture(minimumDistance: 30).onEnded { value in
+      if value.translation.height > 120, abs(value.translation.width) < 80 { dismiss() }
+    })
+    .statusBarHidden()
+  }
 }
 
 private struct ReaderItem: Identifiable {

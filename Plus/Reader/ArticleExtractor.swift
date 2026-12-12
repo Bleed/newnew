@@ -363,7 +363,7 @@ nonisolated enum ArticleExtractor {
 /// newnew+'s own files: extracted articles and written stories, in Application Support (not
 /// the shared SwiftData store, so the public app's schema never changes for them).
 nonisolated enum PlusCache {
-  enum Kind: String { case articles, stories, facts }
+  enum Kind: String { case articles, stories, facts, analyses }
 
   static func directory(_ kind: Kind) -> URL {
     let url = URL.applicationSupportDirectory.appending(path: "Plus/\(kind.rawValue)", directoryHint: .isDirectory)
@@ -396,7 +396,7 @@ nonisolated enum PlusCache {
 
   /// Files not touched in a week go (run at launch).
   static func prune() {
-    for kind in [Kind.articles, .stories, .facts] {
+    for kind in [Kind.articles, .stories, .facts, .analyses] {
       let dir = directory(kind)
       let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
       for file in files {
