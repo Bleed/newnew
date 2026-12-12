@@ -63,7 +63,8 @@ store (`com.apple.developer.ubiquity-kvstore-identifier` = the team prefix + com
 `Plus/App/NewnewPlus-Device.entitlements` and the Simulator's entitlements), so `CloudSync`
 keeps both apps on the same outlets, own feeds, categories, topics, reads and look. Its first
 join (`cloud.joined.newnew`, under `#if PLUS`) lets newnew's outlets, own feeds and topics
-replace newnew+'s own instead of merging them. No CloudKit or pushes.
+replace newnew+'s own instead of merging them. No CloudKit or pushes. Internal TestFlight: `Scripts/release.sh --plus --upload`
+(needs its own App Store Connect record, bundle ID com.svein.newnew.plus).
 
 ## Layout
 
