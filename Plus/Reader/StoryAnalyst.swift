@@ -36,6 +36,9 @@ nonisolated struct StoryAnalysis: Codable, Sendable, Equatable {
   private(set) var analysis: StoryAnalysis?
 
   var isWorking: Bool { phase == .working }
+  /// For the progress card: how many articles it reads, and how long the last pass took.
+  private(set) var articleCount = 0
+  private(set) var tookSeconds: Double?
 
   /// A kept analysis, without writing one.
   func load(_ cluster: StoryCluster) {
@@ -69,14 +72,18 @@ nonisolated struct StoryAnalysis: Codable, Sendable, Equatable {
       phase = .failed(IntelligenceService.unavailableReason)
       return
     }
+    articleCount = inputs.count
+    tookSeconds = nil
+    analysis = nil
+    let started = Date.now
     phase = .working
-    if rewrite { analysis = nil }
     do {
       let topic = writer.story?.headline ?? cluster.lead?.title ?? ""
       let written = try await Self.write(Self.focused(inputs), topic: topic) { [weak self] draft in self?.analysis = draft }
       guard !written.isEmpty else { throw StoryAI.Failure.empty }
       PlusCache.save(written, .analyses, key: key)
       analysis = written
+      tookSeconds = Date.now.timeIntervalSince(started)
       phase = .done
     } catch {
       phase = analysis?.isEmpty == false ? .done : .failed(StoryAI.describe(error).replacingOccurrences(of: "write this story", with: "analyse this story"))

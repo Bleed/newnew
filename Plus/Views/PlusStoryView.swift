@@ -21,6 +21,8 @@ struct PlusStoryView: View {
   /// The pictures shown full screen, from this one.
   @State private var gallery: GalleryStart?
   @State private var doneShown = 0
+  /// Which work the floating card is about: the brief, or More details.
+  @State private var cardShowsAnalysis = false
 
   init(cluster: StoryCluster, upNext: [StoryCluster] = []) {
     self.cluster = cluster
@@ -64,7 +66,13 @@ struct PlusStoryView: View {
     // What it's doing floats over the page, so nothing moves when it comes and goes (an
     // already written story being refreshed shows nothing).
     .safeAreaInset(edge: .bottom, spacing: 0) {
-      if isWorking || showsDone {
+      if analyst.isWorking || (cardShowsAnalysis && showsDone && !isWorking) {
+        AnalysisCard(analyst: analyst)
+          .padding(.horizontal, Swiss.pageInset)
+          .padding(.bottom, 8)
+          .frame(maxWidth: Reading.measure + Swiss.pageInset * 2)
+          .transition(.move(edge: .bottom).combined(with: .opacity))
+      } else if isWorking || showsDone {
         WorkCard(writer: writer)
           .padding(.horizontal, Swiss.pageInset)
           .padding(.bottom, 8)
@@ -72,10 +80,15 @@ struct PlusStoryView: View {
           .transition(.move(edge: .bottom).combined(with: .opacity))
       }
     }
-    .animation(.smooth(duration: 0.35), value: isWorking || showsDone)
+    .animation(.smooth(duration: 0.35), value: isWorking || showsDone || analyst.isWorking)
     // Once written (or opened already written), the card says so for a few seconds, then goes.
     .onChange(of: writer.isWorking) { was, now in
+      if now { cardShowsAnalysis = false }
       if was, !now, writer.story != nil { doneShown += 1 }
+    }
+    .onChange(of: analyst.isWorking) { was, now in
+      if now { cardShowsAnalysis = true }
+      if was, !now, analyst.analysis != nil { doneShown += 1 }
     }
     .task(id: doneShown) {
       guard doneShown > 0 else { return }
@@ -868,6 +881,82 @@ enum PagerLock {
 
 /// The steps, floating at the foot of the page: one fixed-height card with the three steps
 /// and the line being worked on; a tap opens every step above it, over the page.
+/// The floating card while More details is written: each part as it arrives (angles, agree and
+/// differ, background, timeline, open questions), the newest line under them; once done, how
+/// long it took.
+struct AnalysisCard: View {
+  let analyst: StoryAnalyst
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 14) {
+        ForEach(Array(stages.enumerated()), id: \.offset) { _, stage in
+          HStack(spacing: 6) {
+            WorkSteps.Indicator(state: stage.state)
+            Text(stage.title)
+              .font(.footnote.weight(stage.state == .running ? .medium : .regular))
+              .foregroundStyle(stage.state == .waiting ? Swiss.muted : Swiss.ink)
+          }
+        }
+        Spacer(minLength: 0)
+      }
+      .lineLimit(1)
+      Text(detail)
+        .font(.footnote)
+        .foregroundStyle(Swiss.muted)
+        .lineLimit(2, reservesSpace: true)
+        .truncationMode(.head)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentTransition(.identity)
+    }
+    .padding(.horizontal, 16)
+    .padding(.vertical, 12)
+    .glassEffect(.regular.tint(Swiss.canvas.opacity(0.75)), in: .rect(cornerRadius: 22))
+    .accessibilityElement(children: .combine)
+  }
+
+  private struct Stage { var title: String; var state: WorkSteps.State }
+
+  /// The parts in the order the model writes them; the last one with lines is running.
+  private var parts: [(String, Bool)] {
+    let a = analyst.analysis
+    return [
+      ("Angles", !(a?.angles.isEmpty ?? true)),
+      ("Agree", !(a?.agree.isEmpty ?? true) || !(a?.differ.isEmpty ?? true)),
+      ("Context", !(a?.context.isEmpty ?? true)),
+      ("Timeline", !(a?.timeline.isEmpty ?? true) || !(a?.unknown.isEmpty ?? true)),
+    ]
+  }
+
+  private var stages: [Stage] {
+    let reached = parts.lastIndex { $0.1 } ?? -1
+    return parts.enumerated().map { index, part in
+      let state: WorkSteps.State
+      if !analyst.isWorking { state = part.1 ? .done : .skipped }
+      else if index < reached { state = .done }
+      else if index == reached || (reached == -1 && index == 0) { state = .running }
+      else { state = .waiting }
+      return Stage(title: part.0, state: state)
+    }
+  }
+
+  private var detail: String {
+    let count = analyst.articleCount
+    let articles = "\(count) \(count == 1 ? "article" : "articles")"
+    guard analyst.isWorking else {
+      let engine = analyst.analysis?.engine.label ?? "Apple Intelligence"
+      if let seconds = analyst.tookSeconds {
+        return "Analysed by \(engine) from \(articles) in \(max(1, Int(seconds.rounded()))) s."
+      }
+      return "Analysed by \(engine) from \(articles)."
+    }
+    guard let a = analyst.analysis else { return "Reading the text of \(articles)…" }
+    let newest = a.unknown.last ?? a.timeline.last?.what ?? a.context.last ?? a.differ.last ?? a.agree.last
+      ?? a.angles.last.map { "\($0.outlet): \($0.focus)" }
+    return newest.map(CitedText.plain) ?? "Reading the text of \(articles)…"
+  }
+}
+
 struct WorkCard: View {
   let writer: StoryWriter
   @State private var open = false
