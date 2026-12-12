@@ -47,14 +47,13 @@ never on the App Store (Xcode or internal TestFlight). It compiles the same `New
 `#if PLUS` blocks (`OutletRules`, the pager's story page) and the public build compiles the
 `#else` branch unchanged. Its story page reads every outlet's full text (`ArticleExtractor`,
 the owner's own logins through a sign-in web view, never paywall tricks) and Apple
-Intelligence writes one cited story (`StoryWriter`: Private Cloud Compute first, which needs
+Intelligence writes one cited brief (`StoryWriter`, since 2026-12-12: headline, a 2–3 sentence short version, a verified quote, 3–5 key points, where outlets differ; no whole article or timeline, which made the phone warm. The device reads each article's opening, up to 2,400 characters shared out, in one pass, no note pass first; ~10 s in the Simulator: Private Cloud Compute first, which needs
 the `com.apple.developer.private-cloud-compute` entitlement or the app crashes; the team's App ID
 doesn't have it yet, so only Simulator builds carry it and compile `PCC`, devices write on the iPhone; else the
-device model with permissive guardrails; `-plus.deviceOnly YES` forces the device). Speed: while it works a card floats at the foot of the page (`WorkCard`, nothing on the page moves; a tap opens every step, `WorkSteps`: each article read and its length, Private Cloud Compute asked or declined, the notes on each article as they're written, the story's word count); the answer streams onto the page as it's written; each article's notes
-(the device model's first pass) are kept per link (`PlusCache.facts`); `StoryDesk` keeps one
+device model with permissive guardrails; `-plus.deviceOnly YES` forces the device). Speed: while it works a card floats at the foot of the page (`WorkCard`, nothing on the page moves; a tap opens every step, `WorkSteps`: each article read and its length, Private Cloud Compute asked or declined, the story's word count); the answer streams onto the page as it's written; `StoryDesk` keeps one
 writer per story for the visit and writes ahead, one at a time and after the story on screen:
-the top three stories after each foreground sync and the next two in the pager (not in Low
-Power Mode). This is newnew+ only: the public app keeps Rule 2. A sideways strip in a story
+the top two stories after each foreground sync and the next one in the pager, only on a cool
+phone (`thermalState` nominal) outside Low Power Mode. This is newnew+ only: the public app keeps Rule 2. A sideways strip in a story
 sets `PagerLock` so the pager doesn't turn the page. Plan:
 docs/desk-plan.md. Build: `xcodebuild -scheme NewnewPlus`.
 

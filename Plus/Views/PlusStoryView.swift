@@ -165,15 +165,22 @@ struct PlusStoryView: View {
   @ViewBuilder
   private func articleSection(_ story: WrittenStory) -> some View {
     if story.short != nil, !expanded {
-      // Short first: the quote, then the whole story on a tap.
+      // Short first: the quote, then (in stories written before briefs) the whole story on a tap.
       VStack(alignment: .leading, spacing: Rhythm.section) {
         if let quote = story.quote { PullQuote(quote: quote, outlet: story.sources.first { $0.number == quote.number }?.outlet) }
+        if story.paragraphs.isEmpty {
+          Text(credit(story))
+            .font(.footnote)
+            .foregroundStyle(Swiss.muted)
+            .fixedSize(horizontal: false, vertical: true)
+        } else {
         Button {
           withAnimation(.smooth(duration: 0.35)) { expanded = true }
         } label: {
           Label("Read the whole story · \(minutes(story)) min", systemImage: "chevron.down")
         }
         .buttonStyle(.swissSecondary)
+        }
       }
       .padding(.top, Rhythm.section - Rhythm.beat)
     } else {
@@ -546,9 +553,6 @@ enum PagerLock {
   }
 }
 
-/// The writer at work, step by step: each article read (with its length, or why only its
-/// headline), Private Cloud Compute asked, the notes on each article as they're written, then
-/// the story itself with its words so far.
 /// The steps, floating at the foot of the page: one fixed-height card with the three steps
 /// and the line being worked on; a tap opens every step above it, over the page.
 struct WorkCard: View {
@@ -615,50 +619,35 @@ struct WorkCard: View {
   private var full: [Int] {
     writer.sources.indices.filter { writer.article(for: writer.sources[$0])?.isFull == true }.map { $0 + 1 }
   }
-  private var notesDone: Bool { full.allSatisfy { writer.noted.contains($0) } }
-  private var words: Int {
-    writer.story.map { ([$0.short ?? ""] + $0.paragraphs).reduce(0) { $0 + $1.split(separator: " ").count } } ?? 0
-  }
-  private var writing: Bool { engine == .cloud || (engine == .device && notesDone) }
+  private var words: Int { WorkSteps.words(writer.story) }
+  private var writing: Bool { engine != nil }
 
   private var stages: [Stage] {
     let read = reading ? "Reading \(writer.sources.filter { writer.article(for: $0) != nil || writer.failures.contains($0.url) }.count)/\(writer.sources.count)" : "Read \(full.count)/\(writer.sources.count)"
-    let notes: Stage = if engine == .cloud {
-      Stage(title: "Cloud", state: .running)
-    } else if engine == .device {
-      Stage(title: "Notes \(writer.noted.count)/\(full.count)", state: notesDone ? .done : .running)
-    } else {
-      Stage(title: "Notes", state: .waiting)
+    var stages = [Stage(title: read, state: reading ? .running : .done)]
+    if engine == .cloud || writer.handedOver {
+      stages.append(Stage(title: "Cloud", state: writer.handedOver ? .skipped : .running))
     }
-    let write = Stage(title: words > 0 ? "\(words) words" : "Write", state: writing ? .running : .waiting)
-    return [Stage(title: read, state: reading ? .running : .done), notes, write]
+    stages.append(Stage(title: words > 0 ? "\(words) words" : "Write", state: writing ? .running : .waiting))
+    return stages
   }
 
-  /// The line being worked on: the article being read, the note being written, or the
-  /// story's newest words.
+  /// The line being worked on: the article being read, or the brief's newest words.
   private var detail: String {
     if reading {
       let next = writer.sources.first { writer.article(for: $0) == nil && !writer.failures.contains($0.url) }
-      return next.map { "\($0.outlet): \($0.title)" } ?? "Reading every outlet's article in full."
+      return next.map { "\($0.outlet): \($0.title)" } ?? "Reading every outlet's article."
     }
-    if writing, let story = writer.story {
-      let text = (story.paragraphs.last ?? story.short ?? story.headline)
-      return text.isEmpty ? "Writing the story." : CitedText.plain(text)
+    if let story = writer.story, let text = [story.keyPoints.last, story.paragraphs.last, story.short, story.headline].compactMap({ $0 }).first(where: { !$0.isEmpty }) {
+      return CitedText.plain(text)
     }
-    if engine == .cloud {
-      return writer.handedOver ? "Private Cloud Compute declined: writing on this iPhone." : "Private Cloud Compute is reading every article whole."
-    }
-    if let number = full.first(where: { !writer.noted.contains($0) }) {
-      let outlet = writer.sources[number - 1].outlet
-      let line = (writer.notes[number] ?? "").components(separatedBy: .newlines)
-        .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "-•* ").union(.whitespaces)) }
-        .last { !$0.isEmpty }
-      return line.map { "\(outlet): \($0)" } ?? "Taking notes on \(outlet)."
-    }
-    return "Writing the story."
+    if engine == .cloud, !writer.handedOver { return "Private Cloud Compute is reading the articles." }
+    return "Reading the articles' openings."
   }
 }
 
+/// The writer at work, step by step: each article read (with its length, or why only its
+/// headline), Private Cloud Compute asked, then the brief with its words so far.
 struct WorkSteps: View {
   let writer: StoryWriter
   var framed = true
@@ -677,38 +666,28 @@ struct WorkSteps: View {
           step(writer.handedOver ? .skipped : .running,
                writer.handedOver ? "Private Cloud Compute declined: writing on this iPhone" : "Private Cloud Compute is reading every article whole") { EmptyView() }
         }
-        if engine == .device {
-          let full = writer.sources.indices.filter { isFull($0 + 1) }
-          let notesDone = full.allSatisfy { writer.noted.contains($0 + 1) }
-          step(notesDone ? .done : .running, "Taking notes on \(full.count) \(plural("article", full.count))") {
-            ForEach(full, id: \.self) { index in
-              if let text = writer.notes[index + 1] {
-                noteLine(index + 1, writer.sources[index].outlet, text, done: writer.noted.contains(index + 1))
-              }
-            }
-          }
-          if notesDone { writingStep }
-        } else {
-          writingStep
-        }
+        writingStep
       }
     }
     .padding(framed ? 18 : 4)
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(framed ? Swiss.quietFill : .clear, in: .rect(cornerRadius: 18))
-    .animation(.smooth(duration: 0.25), value: writer.notes.count)
     .animation(.smooth(duration: 0.25), value: writer.phase)
   }
 
   @ViewBuilder
   private var writingStep: some View {
-    let words = writer.story.map { story in
-      ([story.short ?? ""] + story.paragraphs).reduce(0) { $0 + $1.split(separator: " ").count }
-    } ?? 0
-    step(.running, words > 0 ? "Writing the story · \(words) words" : "Writing the story") { EmptyView() }
+    let words = Self.words(writer.story)
+    step(.running, words > 0 ? "Writing the brief · \(words) words" : "Writing the brief from each article's opening") { EmptyView() }
   }
 
   private var reading: Bool { if case .reading = writer.phase { true } else { false } }
+
+  /// Words written so far: the short version, key points and, in older stories, the article.
+  static func words(_ story: WrittenStory?) -> Int {
+    guard let story else { return 0 }
+    return ([story.short ?? ""] + story.keyPoints + story.paragraphs).reduce(0) { $0 + $1.split(separator: " ").count }
+  }
 
   private var readCount: Int { writer.sources.indices.filter { isFull($0 + 1) }.count }
 
@@ -734,24 +713,6 @@ struct WorkSteps: View {
       Text(detail).font(.footnote).foregroundStyle(Swiss.muted)
     }
     .lineLimit(1)
-  }
-
-  /// The notes as the model writes them: the newest line in ink, the rest quiet.
-  private func noteLine(_ number: Int, _ outlet: String, _ text: String, done: Bool) -> some View {
-    let lines = text.components(separatedBy: .newlines)
-      .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "-•* ").union(.whitespaces)) }
-      .filter { !$0.isEmpty }
-    return VStack(alignment: .leading, spacing: 3) {
-      Text(outlet).font(.footnote.weight(.medium)).foregroundStyle(done ? Swiss.muted : Swiss.ink)
-      if let latest = lines.last {
-        Text(done ? (lines.first ?? latest) : latest)
-          .font(.footnote)
-          .foregroundStyle(done ? Swiss.muted : Swiss.ink)
-          .lineLimit(2)
-          .contentTransition(.opacity)
-      }
-    }
-    .padding(.leading, 22)
   }
 
   private func step<Content: View>(_ state: State, _ title: String, @ViewBuilder content: () -> Content) -> some View {

@@ -898,7 +898,7 @@ struct StoryPagerView: View {
       } else {
         #if PLUS
           // newnew+: the story written from every outlet's full text (Plus/Views).
-          PlusStoryView(cluster: currentCluster, upNext: Array(stories.dropFirst(currentIndex + 1).prefix(2)))
+          PlusStoryView(cluster: currentCluster, upNext: Array(stories.dropFirst(currentIndex + 1).prefix(1)))
             .id(currentCluster.id)
         #else
           StoryDetailView(cluster: currentCluster)
