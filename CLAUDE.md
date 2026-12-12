@@ -476,7 +476,7 @@ headlines score ≥ 0.89 raw, so everything would merge. What the code does inst
   paywall, analytics), laid out like Safari's own view in floating Liquid Glass: done (✓), the
   site's name and Safari's page menu (Show Reader, Summarize, Share, Open in Safari) at the top
   (Show Reader: the page itself rewritten in place as its title and paragraphs, nothing taken out), back at
-  the foot; once the page scrolls it fades out under the top row. Summarize reads only what that page shows the reader
+  the foot; the page scrolls on behind the buttons. Summarize reads only what that page shows the reader
   (its article paragraphs, at most 8,000 characters), on a tap, and keeps nothing: the
   browser-like way to sum up an article (sorted 2026-12-12: article text taken into newnew,
   logins, article-page pictures and full-text analysis stay in newnew+). `LinkOpener.presentInApp`
