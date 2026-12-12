@@ -50,7 +50,14 @@ import SwiftData
   static let readKey = "cloud.read"
   static let topicsKey = "cloud.topics"
   /// This device has joined what's in iCloud once (its own choices merged in, not overwritten).
+  #if PLUS
+  /// newnew+ reads newnew's own store (same team, its entitlements). The first time, newnew's
+  /// outlets, own feeds and topics replace newnew+'s own, which never go up over them. A key of
+  /// its own: newnew+ had joined an empty store of its own before.
+  private static let joinedKey = "cloud.joined.newnew"
+  #else
   private static let joinedKey = "cloud.joined"
+  #endif
   /// Reads older than this are let go (articles go after 72 hours).
   static let keepReads: TimeInterval = 4 * 24 * 3600
 
@@ -140,7 +147,13 @@ import SwiftData
     for key in Self.mirroredKeys {
       // Not set up yet: outlets wait for onboarding's offer.
       if !isSetUp, Self.outletKeys.contains(key) { continue }
-      if key == Self.customKey {
+      #if PLUS
+      // newnew's own feeds replace newnew+'s (below, with the other settings).
+      let mergesFeeds = false
+      #else
+      let mergesFeeds = true
+      #endif
+      if key == Self.customKey, mergesFeeds {
         let merged = Self.feeds(cloud.data(forKey: key)) + Self.feeds(defaults.data(forKey: key))
         var seen = Set<String>()
         let union = merged.filter { seen.insert($0.url).inserted }
@@ -166,9 +179,17 @@ import SwiftData
     writeReads(reads)
     applyReads()
     if let pipeline {
+      #if PLUS
+      if let data = cloud.data(forKey: Self.topicsKey) {
+        pipeline.replaceTopics(with: Self.topics(data))
+      } else {
+        pushTopics()
+      }
+      #else
       let remote = Self.topics(cloud.data(forKey: Self.topicsKey))
       pipeline.mergeTopics(remote)
       pushTopics()
+      #endif
     }
     defaults.set(true, forKey: Self.joinedKey)
   }

@@ -82,19 +82,21 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
         GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_CFBundleDisplayName: newnew+
+        INFOPLIST_KEY_CFBundleDisplayName: newnew plus
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.news
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
-        # No iCloud, no pushes: breaking news comes from background refresh.
+        # No CloudKit, no pushes: breaking news comes from background refresh. iCloud's key-value
+        # store is newnew's own (the entitlements), so both apps read the same outlets and feeds.
         NEWNEW_CLOUDKIT_CONTAINER: ""
         # Private Cloud Compute (Foundation Models' cloud model, iOS 27) needs its entitlement, which
         # the team's App ID doesn't have yet (Xcode: "could not be included in profile"). Until it
         # does, only Simulator builds carry it and compile PCC; devices write on the iPhone. Once
         # Apple grants it, drop the [sdk=iphonesimulator*] from both lines.
+        CODE_SIGN_ENTITLEMENTS: Plus/App/NewnewPlus-Device.entitlements
         "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": Plus/App/NewnewPlus.entitlements
         "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator*]": "$(inherited) PLUS PCC"
     info:

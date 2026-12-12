@@ -4,5 +4,8 @@
 <dict>
 	<key>com.apple.developer.private-cloud-compute</key>
 	<true/>
+	<!-- newnew's own iCloud key-value store (same team), so newnew+ reads from the same sources. -->
+	<key>com.apple.developer.ubiquity-kvstore-identifier</key>
+	<string>$(TeamIdentifierPrefix)com.svein.newnew</string>
 </dict>
 </plist>

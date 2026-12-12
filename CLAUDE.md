@@ -41,7 +41,7 @@ group "Team" gets every upload automatically. The icon must stay opaque (no alph
 
 ## newnew+ (private build)
 
-A second target, `NewnewPlus` ("newnew+", `com.svein.newnew.plus`, iOS 27), for the owner only:
+A second target, `NewnewPlus` ("newnew+", "newnew plus" on the home screen, `com.svein.newnew.plus`, iOS 27), for the owner only:
 never on the App Store (Xcode or internal TestFlight). It compiles the same `Newnew/` files
 (minus `App/NewnewApp.swift`) plus `Plus/`, with the condition `PLUS`; differences sit in short
 `#if PLUS` blocks (`OutletRules`, the pager's story page) and the public build compiles the
@@ -56,6 +56,14 @@ the top two stories after each foreground sync and the next one in the pager, on
 phone (`thermalState` nominal) outside Low Power Mode. More details (a tap below the brief, `StoryAnalyst`, not while the brief writes): one more pass over the articles' text (3,000 characters each on the device; live pages keep the paragraphs that share two words with the headlines) for each outlet's angle (news serif), what they agree on and where they differ (a tile), background, a timeline and what isn't known (grey), under the coverage spectrum; ~10–13 s in the Simulator, shown in the floating card as it goes (`AnalysisCard`: angles, agree, context, timeline, then how long it took), kept in `PlusCache` `.analyses`. The page also has the story's videos and episodes (`MediaFold`), the lead's `HeadlineCredit` and a "Read at <outlet>" pill, and a tapped picture opens the pictures full screen. This is newnew+ only: the public app keeps Rule 2. A sideways strip in a story
 sets `PagerLock` so the pager doesn't turn the page. Plan:
 docs/desk-plan.md. Build: `xcodebuild -scheme NewnewPlus`.
+
+On the home screen it is "newnew plus", with newnew's icon in negative (black on white,
+`Scripts/render-plus-icon.swift` inverts AppIcon's PNG). It shares newnew's iCloud key-value
+store (`com.apple.developer.ubiquity-kvstore-identifier` = the team prefix + com.svein.newnew, in
+`Plus/App/NewnewPlus-Device.entitlements` and the Simulator's entitlements), so `CloudSync`
+keeps both apps on the same outlets, own feeds, categories, topics, reads and look. Its first
+join (`cloud.joined.newnew`, under `#if PLUS`) lets newnew's outlets, own feeds and topics
+replace newnew+'s own instead of merging them. No CloudKit or pushes.
 
 ## Layout
 
