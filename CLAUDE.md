@@ -473,8 +473,8 @@ headlines score ≥ 0.89 raw, so everything would merge. What the code does inst
   within 48 hours of a request to publishers@newnew.news, through `feeds.json`.
 
 - The story page's browser is a `WKWebView` showing the publisher's page as served (ads,
-  paywall, analytics), controls at the top as Safari's were (close, back, the site, and a •••
-  menu: Summarize, Share, Open in Safari). Summarize reads only what that page shows the reader
+  paywall, analytics) under two floating Liquid Glass buttons, close and a ••• menu
+  (Summarize, Share, Open in Safari); no bar or title, a swipe from the edge goes back. Summarize reads only what that page shows the reader
   (its article paragraphs, at most 8,000 characters), on a tap, and keeps nothing: the
   browser-like way to sum up an article (sorted 2026-12-12: article text taken into newnew,
   logins, article-page pictures and full-text analysis stay in newnew+). `LinkOpener.presentInApp`

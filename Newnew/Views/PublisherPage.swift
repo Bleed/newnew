@@ -20,7 +20,8 @@ struct PublisherPageView: View {
 
   var body: some View {
     WebPage(url: url, state: page)
-      .safeAreaInset(edge: .top, spacing: 0) { bar }
+      // The controls float over the page, which scrolls under them.
+      .overlay(alignment: .top) { controls }
       .overlay(alignment: .bottom) {
         if showsPanel {
           panel
@@ -54,26 +55,16 @@ struct PublisherPageView: View {
     return base(a) == base(b)
   }
 
-  /// The controls at the top, as Safari's were: close and back on the left, the site in the
-  /// middle, and the ••• menu (Summarize, Share, Open in Safari) on the right.
-  private var bar: some View {
+  /// Two floating Liquid Glass buttons, like the app's own toolbar: close on the left, •••
+  /// (Summarize, Share, Open in Safari) on the right. No bar, no title; a swipe from the edge
+  /// goes back a page.
+  private var controls: some View {
     let current = page.url ?? url
-    return HStack(spacing: 0) {
-      Button("Close", systemImage: "xmark", action: onClose)
-        .buttonStyle(.roundIcon)
-      Button("Back", systemImage: "chevron.backward") { page.webView?.goBack() }
-        .buttonStyle(.roundIcon)
-        .disabled(!page.canGoBack)
-        .opacity(page.canGoBack ? 1 : 0.35)
-      Spacer(minLength: 8)
-      HStack(spacing: 6) {
-        if summarizing { ProgressView().controlSize(.mini) }
-        Text(Self.site(current))
-          .font(.footnote.weight(.medium))
-          .foregroundStyle(Swiss.muted)
-          .lineLimit(1)
-      }
-      Spacer(minLength: 8)
+    return HStack(alignment: .top) {
+      Button(action: onClose) { GlassIcon(symbol: "xmark") }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Close")
+      Spacer()
       Menu {
         if maySummarize {
           Button {
@@ -83,7 +74,7 @@ struct PublisherPageView: View {
               Task { await summarize() }
             }
           } label: {
-            Label("Summarize", systemImage: "sparkles")
+            Label(summarizing ? "Summarizing…" : "Summarize", systemImage: "sparkles")
           }
           .disabled(summarizing)
           Divider()
@@ -91,20 +82,13 @@ struct PublisherPageView: View {
         ShareLink(item: current) { Label("Share", systemImage: "square.and.arrow.up") }
         Button("Open in Safari", systemImage: "safari") { UIApplication.shared.open(current) }
       } label: {
-        Label("More", systemImage: "ellipsis")
+        GlassIcon(symbol: "ellipsis")
       }
-      .buttonStyle(.roundIcon)
+      .buttonStyle(.plain)
       .accessibilityLabel("More")
     }
-    .padding(.horizontal, 8)
-    .padding(.vertical, 2)
-    .background(Swiss.canvas)
-  }
-
-  /// "www.cbc.ca" → "cbc.ca".
-  static func site(_ url: URL) -> String {
-    let host = (url.host() ?? "").lowercased()
-    return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+    .padding(.horizontal, Swiss.pageInset)
+    .padding(.top, 4)
   }
 
   private var panel: some View {
@@ -179,6 +163,19 @@ struct PublisherPageView: View {
     """
 }
 
+/// One round Liquid Glass button face, 44 pt, as in the app's toolbars.
+private struct GlassIcon: View {
+  let symbol: String
+  var body: some View {
+    Image(systemName: symbol)
+      .font(.body.weight(.medium))
+      .foregroundStyle(Swiss.ink)
+      .frame(width: 44, height: 44)
+      .glassEffect(.regular.interactive(), in: .circle)
+      .contentShape(.circle)
+  }
+}
+
 /// What the page view shows: its address and whether it can go back.
 @MainActor @Observable final class PageState {
   var url: URL?
@@ -196,6 +193,9 @@ private struct WebPage: UIViewRepresentable {
   func makeUIView(context: Context) -> WKWebView {
     let view = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
     view.allowsBackForwardNavigationGestures = true
+    // The page starts below the floating buttons and scrolls under them.
+    view.scrollView.contentInset.top = 52
+    view.scrollView.verticalScrollIndicatorInsets.top = 52
     context.coordinator.observe(view)
     state.webView = view
     view.load(URLRequest(url: url))
