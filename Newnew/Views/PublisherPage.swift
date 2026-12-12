@@ -20,8 +20,21 @@ struct PublisherPageView: View {
 
   var body: some View {
     WebPage(url: url, state: page)
-      // The controls float over the page, which scrolls under them.
-      .overlay(alignment: .top) { controls }
+      // The controls float over the page, which scrolls under them; once it has scrolled, the
+      // page fades out under the top row so the site's name stays readable.
+      .overlay(alignment: .top) {
+        ZStack(alignment: .top) {
+          LinearGradient(
+            stops: [.init(color: Swiss.canvas, location: 0), .init(color: Swiss.canvas, location: 0.55),
+                    .init(color: Swiss.canvas.opacity(0), location: 1)],
+            startPoint: .top, endPoint: .bottom)
+            .frame(height: 84)
+            .opacity(page.scrolled ? 1 : 0)
+            .animation(.easeInOut(duration: 0.25), value: page.scrolled)
+            .allowsHitTesting(false)
+          topControls
+        }
+      }
       .overlay(alignment: .bottom) {
         if showsPanel {
           panel
@@ -29,6 +42,8 @@ struct PublisherPageView: View {
             .padding(.bottom, 12)
             .frame(maxWidth: 600)
             .transition(.move(edge: .bottom).combined(with: .opacity))
+        } else {
+          bottomControls
         }
       }
       .animation(.smooth(duration: 0.3), value: showsPanel)
@@ -55,16 +70,20 @@ struct PublisherPageView: View {
     return base(a) == base(b)
   }
 
-  /// Two floating Liquid Glass buttons, like the app's own toolbar: close on the left, •••
-  /// (Summarize, Share, Open in Safari) on the right. No bar, no title; a swipe from the edge
-  /// goes back a page.
-  private var controls: some View {
+  /// Laid out like Safari's own view: done (✓) and the site at the top with the menu (Summarize,
+  /// Share, Open in Safari); back, share, reload and Safari floating at the foot. All Liquid Glass.
+  private var topControls: some View {
     let current = page.url ?? url
-    return HStack(alignment: .top) {
-      Button(action: onClose) { GlassIcon(symbol: "xmark") }
+    return HStack {
+      Button(action: onClose) { GlassIcon(symbol: "checkmark") }
         .buttonStyle(.plain)
-        .accessibilityLabel("Close")
-      Spacer()
+        .accessibilityLabel("Done")
+      Spacer(minLength: 8)
+      Text(Self.site(current))
+        .font(.body.weight(.medium))
+        .foregroundStyle(Swiss.ink)
+        .lineLimit(1)
+      Spacer(minLength: 8)
       Menu {
         if maySummarize {
           Button {
@@ -82,13 +101,44 @@ struct PublisherPageView: View {
         ShareLink(item: current) { Label("Share", systemImage: "square.and.arrow.up") }
         Button("Open in Safari", systemImage: "safari") { UIApplication.shared.open(current) }
       } label: {
-        GlassIcon(symbol: "ellipsis")
+        GlassIcon(symbol: "line.3.horizontal")
       }
       .buttonStyle(.plain)
-      .accessibilityLabel("More")
+      .accessibilityLabel("Menu")
     }
     .padding(.horizontal, Swiss.pageInset)
     .padding(.top, 4)
+  }
+
+  private var bottomControls: some View {
+    let current = page.url ?? url
+    return HStack {
+      Button { page.webView?.goBack() } label: { GlassIcon(symbol: "chevron.backward") }
+        .buttonStyle(.plain)
+        .disabled(!page.canGoBack)
+        .opacity(page.canGoBack ? 1 : 0.4)
+        .accessibilityLabel("Back")
+      Spacer()
+      HStack(spacing: 4) {
+        ShareLink(item: current) { CapsuleIcon(symbol: "square.and.arrow.up") }
+          .accessibilityLabel("Share")
+        Button { page.webView?.reload() } label: { CapsuleIcon(symbol: "arrow.clockwise") }
+          .accessibilityLabel("Reload")
+        Button { UIApplication.shared.open(current) } label: { CapsuleIcon(symbol: "safari") }
+          .accessibilityLabel("Open in Safari")
+      }
+      .buttonStyle(.plain)
+      .padding(.horizontal, 6)
+      .glassEffect(.regular.interactive(), in: .capsule)
+    }
+    .padding(.horizontal, Swiss.pageInset)
+    .padding(.bottom, 4)
+  }
+
+  /// "www.cbc.ca" → "cbc.ca".
+  static func site(_ url: URL) -> String {
+    let host = (url.host() ?? "").lowercased()
+    return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
   }
 
   private var panel: some View {
@@ -176,10 +226,23 @@ private struct GlassIcon: View {
   }
 }
 
-/// What the page view shows: its address and whether it can go back.
+/// An icon inside the bottom glass capsule.
+private struct CapsuleIcon: View {
+  let symbol: String
+  var body: some View {
+    Image(systemName: symbol)
+      .font(.body.weight(.medium))
+      .foregroundStyle(Swiss.ink)
+      .frame(width: 48, height: 44)
+      .contentShape(.rect)
+  }
+}
+
+/// What the page view shows: its address, whether it can go back, and whether it has scrolled.
 @MainActor @Observable final class PageState {
   var url: URL?
   var canGoBack = false
+  var scrolled = false
   @ObservationIgnored weak var webView: WKWebView?
 }
 
@@ -194,8 +257,8 @@ private struct WebPage: UIViewRepresentable {
     let view = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
     view.allowsBackForwardNavigationGestures = true
     // The page starts below the floating buttons and scrolls under them.
-    view.scrollView.contentInset.top = 52
-    view.scrollView.verticalScrollIndicatorInsets.top = 52
+    view.scrollView.contentInset = UIEdgeInsets(top: 52, left: 0, bottom: 56, right: 0)
+    view.scrollView.verticalScrollIndicatorInsets = UIEdgeInsets(top: 52, left: 0, bottom: 56, right: 0)
     context.coordinator.observe(view)
     state.webView = view
     view.load(URLRequest(url: url))
@@ -216,6 +279,12 @@ private struct WebPage: UIViewRepresentable {
         },
         view.observe(\.canGoBack, options: [.initial, .new]) { [weak self] view, _ in
           MainActor.assumeIsolated { self?.state.canGoBack = view.canGoBack }
+        },
+        view.scrollView.observe(\.contentOffset, options: [.new]) { [weak self] scroll, _ in
+          MainActor.assumeIsolated {
+            let scrolled = scroll.contentOffset.y + scroll.adjustedContentInset.top > 4
+            if self?.state.scrolled != scrolled { self?.state.scrolled = scrolled }
+          }
         },
       ]
     }
