@@ -436,7 +436,10 @@ headlines score ≥ 0.89 raw, so everything would merge. What the code does inst
 2. Bulk work (every article) uses only `NaturalLanguage` + `Accelerate`. `FoundationModels` runs
    on a tap, for one story or one topic, and its result is cached (`cachedPerspectiveBriefJSON`).
    Exceptions: a breaking alert's line (≤ 6 a day), written when the push wakes the app; and
-   the ranking's 1–5 for the top 20 news stories after a sync, optional (Settings › Ranking).
+   the ranking's 1–5 for the top 20 news stories after a sync, optional (Settings › Ranking);
+   and Summarize in the story page's browser (`PublisherPageView`, 2026-12-12): on a tap, the
+   page the reader has open, summed up in 3 to 5 lines (`IntelligenceService.pageSummary`),
+   never stored, never for `noAI` outlets or once the reader has left the article's site.
 3. Apple's default guardrails refuse much hard news ("May contain sensitive content" on riots,
    war). Briefs then retry with `.permissiveContentTransformations` (plain text in a SUMMARY/
    AGREE/DIFFER/ANGLE line format, parsed), and only then fall back to the headline preview with
@@ -469,6 +472,15 @@ headlines score ≥ 0.89 raw, so everything would merge. What the code does inst
 - The privacy page (github-scraper/site/privacy.html) has a "For publishers" section: removal
   within 48 hours of a request to publishers@newnew.news, through `feeds.json`.
 
+- The story page's browser is a `WKWebView` showing the publisher's page as served (ads,
+  paywall, analytics), laid out like Safari's own view in floating Liquid Glass: done (✓), the
+  site's name and Safari's page menu (Show Reader, Summarize, Share, Open in Safari) at the top
+  (Show Reader: the page itself rewritten in place as its title and paragraphs, nothing taken out), back at
+  the foot; once the page scrolls it fades out under the top row. Summarize reads only what that page shows the reader
+  (its article paragraphs, at most 8,000 characters), on a tap, and keeps nothing: the
+  browser-like way to sum up an article (sorted 2026-12-12: article text taken into newnew,
+  logins, article-page pictures and full-text analysis stay in newnew+). `LinkOpener.presentInApp`
+  (over sheets and the reel) is still Safari.
 - newnew publishes no news: each iPhone reads the publishers' public feeds itself, like any RSS
   reader, and keeps extracts to 150 characters. Pictures are the publisher's own files.
 - Photos are never full screen: the Top 10 reel's picture runs full width at the top of a story
@@ -525,6 +537,7 @@ headlines score ≥ 0.89 raw, so everything would merge. What the code does inst
   the reel as a centred portrait card (a sheet, 430 wide, up to 900 tall; the reel gives its
   timer 22 pt of room when it has no top safe area), and a reel story opens in the overlay. The story page is two equal halves on wide windows, as on the open Duo (Figma: iPad & Duo · v2): the story on the left (picture, headline, updates, videos and episodes), how it's covered on the right (coverage spectrum, the read, the coverage list), each scrolling on its own, no rule between them; a lens tapped in the spectrum filters the list, hovering an angle highlights its
   outlet, and a publisher's page opens full width in the same window.
+- The read's look (2026-12-12, from newnew+): the summary large (title3), each outlet's angle in the news serif (20, first letter capitalised), what they agree on and where they differ on a tile (ink and orange dots), the note in grey. While it's written a card floats at the page's foot (`BriefProgressCard`: how many headlines from how many outlets, "headlines and short extracts only"; then how long it took, for 6 s). A "Read at <lead outlet>" pill sits between the read and the coverage list. Still headlines and snippets only: no article text (see the legal sorting of newnew+'s features, 2026-12-12).
 - The Apple Intelligence brief decodes HTML entities first, retries a declined story with the
   permissive guardrails (structured, then plain text with a forgiving parser) before the
   headlines-only preview, and always has each outlet's angle (its headline when the model

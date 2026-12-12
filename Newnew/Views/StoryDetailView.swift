@@ -109,46 +109,17 @@ enum LinkOpener {
   }
 }
 
-/// Wrapper so a `URL` can drive the in-window browser view.
+/// The page open in the story's own browser, and whose article it is.
 private struct ActiveWebURL: Identifiable, Equatable {
   let url: URL
+  var outlet: String?
   var id: String { url.absoluteString }
-}
-
-/// Embeds Safari directly inside the same story window edge-to-edge.
-private struct InAppSafariView: UIViewControllerRepresentable {
-  let url: URL
-  var onFinish: () -> Void = {}
-
-  func makeCoordinator() -> Coordinator {
-    Coordinator(onFinish: onFinish)
-  }
-
-  func makeUIViewController(context: Context) -> SFSafariViewController {
-    let config = SFSafariViewController.Configuration()
-    config.entersReaderIfAvailable = false
-    config.barCollapsingEnabled = true
-    let safari = SFSafariViewController(url: url, configuration: config)
-    safari.dismissButtonStyle = .done
-    safari.delegate = context.coordinator
-    return safari
-  }
-
-  func updateUIViewController(_ uiViewController: SFSafariViewController, context: Context) {}
-
-  final class Coordinator: NSObject, SFSafariViewControllerDelegate {
-    let onFinish: () -> Void
-    init(onFinish: @escaping () -> Void) { self.onFinish = onFinish }
-    func safariViewControllerDidFinish(_ controller: SFSafariViewController) {
-      Task { @MainActor in onFinish() }
-    }
-  }
 }
 
 /// One story: on wide windows (iPad / unfolded Duo), laid out in two independent scrolling
 /// columns (54% lead story, updates & interactive coverage spectrum on the left; 46% videos/podcasts,
 /// AI perspective & filterable outlet coverage list on the right). When an article link is tapped,
-/// `InAppSafariView` opens across 100% of the window edge-to-edge without any side menu.
+/// `PublisherPageView` opens across the whole window, with Summarize where the outlet allows AI.
 struct StoryDetailView: View {
   let cluster: StoryCluster
   @Environment(FeedSyncPipeline.self) var pipeline
@@ -164,6 +135,10 @@ struct StoryDetailView: View {
   @State private var selectedLens: EditorialLens?
   /// Cross-highlights an outlet when hovering over its angle in `BriefPanel` or its `ArticleRow`.
   @State private var highlightedOutlet: String?
+  /// The progress card: shown while the read is written and for a few seconds after.
+  @State private var showsDone = false
+  @State private var doneShown = 0
+  @State private var tookSeconds: Double?
 
   private var nonMediaArticles: [ArticleItem] {
     cluster.sortedArticles.filter { !$0.isMedia }
@@ -195,13 +170,12 @@ struct StoryDetailView: View {
 
         // Full-width, edge-to-edge browser inside the same window (no side menu or top header bar)
         if let active = activeWebURL {
-          InAppSafariView(url: active.url) {
+          PublisherPageView(url: active.url, outlet: active.outlet) {
             withAnimation(.snappy(duration: 0.22)) {
               activeWebURL = nil
             }
           }
           .id(active.id)
-          .ignoresSafeArea()
           .transition(.opacity)
         }
       }
@@ -216,6 +190,29 @@ struct StoryDetailView: View {
       return .systemAction
     })
     .swissCanvas()
+    // What Apple Intelligence is doing floats over the page, so nothing moves when it comes
+    // and goes; once written it says so for a few seconds.
+    .safeAreaInset(edge: .bottom, spacing: 0) {
+      if activeWebURL == nil, isWriting || showsDone {
+        BriefProgressCard(
+          isWriting: isWriting,
+          headlines: cluster.articles.count,
+          outlets: cluster.outlets.count,
+          seconds: tookSeconds
+        )
+        .padding(.horizontal, Swiss.pageInset)
+        .padding(.bottom, 8)
+        .frame(maxWidth: 560)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+      }
+    }
+    .animation(.smooth(duration: 0.35), value: isWriting || showsDone)
+    .task(id: doneShown) {
+      guard doneShown > 0 else { return }
+      showsDone = true
+      try? await Task.sleep(for: .seconds(6))
+      if !Task.isCancelled { showsDone = false }
+    }
     .navigationBarTitleDisplayMode(.inline)
     .toolbarVisibility(activeWebURL == nil ? .visible : .hidden, for: .navigationBar)
     .toolbar {
@@ -265,6 +262,7 @@ struct StoryDetailView: View {
       mediaSection(topPadding: Self.sectionGap)
       spectrumSection(topPadding: Self.sectionGap)
       perspectiveSection(topPadding: Self.sectionGap)
+      readAtSection(topPadding: Self.sectionGap)
       coverageSection(topPadding: Self.sectionGap)
     }
     .padding(.horizontal, Swiss.pageInset)
@@ -295,6 +293,7 @@ struct StoryDetailView: View {
         VStack(alignment: .leading, spacing: Rhythm.beat) {
           spectrumSection(topPadding: 0)
           perspectiveSection(topPadding: cluster.outlets.count > 1 ? Self.sectionGap : 0)
+          readAtSection(topPadding: Self.sectionGap)
           coverageSection(topPadding: Self.sectionGap)
         }
         .padding(.leading, Swiss.pageInset)
@@ -412,6 +411,18 @@ struct StoryDetailView: View {
     }
   }
 
+  /// The main article at its publisher.
+  @ViewBuilder
+  private func readAtSection(topPadding: CGFloat) -> some View {
+    if let lead = cluster.lead, !lead.isMedia {
+      Button { openArticleURL(lead.url) } label: {
+        Label("Read at \(lead.outlet)", systemImage: "arrow.up.right")
+      }
+      .buttonStyle(.swissSecondary)
+      .padding(.top, topPadding)
+    }
+  }
+
   @ViewBuilder
   private func coverageSection(topPadding: CGFloat) -> some View {
     // A story of videos or episodes alone has no written coverage: no empty heading.
@@ -489,7 +500,9 @@ struct StoryDetailView: View {
   private func openResolvedURL(_ url: URL) {
     LinkOpener.open(url) {
       withAnimation(.snappy(duration: 0.22)) {
-        activeWebURL = ActiveWebURL(url: url)
+        // The story's article at this address, so its outlet's AI rules apply to Summarize.
+        let outlet = cluster.articles.first { $0.url == url.absoluteString }?.outlet
+        activeWebURL = ActiveWebURL(url: url, outlet: outlet)
       }
     }
   }
@@ -567,9 +580,13 @@ struct StoryDetailView: View {
     let sources = cluster.sortedArticles.map {
       IntelligenceService.Source(outlet: $0.outlet, title: $0.title, snippet: $0.shortSnippet)
     }
+    let started = Date.now
+    tookSeconds = nil
     do {
       let brief = try await IntelligenceService.brief(for: sources, mode: mode)
       withAnimation(.snappy) { pipeline.saveBrief(brief, for: cluster) }
+      tookSeconds = Date.now.timeIntervalSince(started)
+      if brief.isGenerated { doneShown += 1 }
     } catch {
       failure = "Couldn't write it: \(error.localizedDescription)"
     }
@@ -935,6 +952,52 @@ private struct SwissPatternSegment: View {
 // MARK: - Existing Detail Subviews
 
 /// "READING" in the dot face while the model writes, the dots after it counting up.
+/// The floating card while the read is written: what Apple Intelligence reads (headlines and
+/// short extracts, never articles), then how long it took.
+struct BriefProgressCard: View {
+  var isWriting: Bool
+  var headlines: Int
+  var outlets: Int
+  var seconds: Double?
+
+  var body: some View {
+    HStack(alignment: .center, spacing: 12) {
+      Group {
+        if isWriting {
+          ProgressView().controlSize(.small)
+        } else {
+          Image(systemName: "checkmark").font(.footnote.weight(.medium))
+        }
+      }
+      .frame(width: 22)
+      .foregroundStyle(Swiss.ink)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(isWriting
+          ? "Reading \(headlines) \(headlines == 1 ? "headline" : "headlines") from \(outlets) \(outlets == 1 ? "outlet" : "outlets")"
+          : "Compared \(outlets) \(outlets == 1 ? "outlet" : "outlets")")
+          .font(.subheadline.weight(.medium))
+          .foregroundStyle(Swiss.ink)
+        Text(detail)
+          .font(.footnote)
+          .foregroundStyle(Swiss.muted)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      .contentTransition(.identity)
+      Spacer(minLength: 0)
+    }
+    .padding(.horizontal, 16)
+    .padding(.vertical, 12)
+    .glassEffect(.regular.tint(Swiss.canvas.opacity(0.75)), in: .rect(cornerRadius: 22))
+    .accessibilityElement(children: .combine)
+  }
+
+  private var detail: String {
+    if isWriting { return "Apple Intelligence, on this \(UIDevice.current.model): headlines and short extracts only." }
+    if let seconds { return "Written on this \(UIDevice.current.model) in \(max(1, Int(seconds.rounded()))) s." }
+    return "Written on this \(UIDevice.current.model)."
+  }
+}
+
 struct WritingChip: View {
   var body: some View {
     TimelineView(.periodic(from: .now, by: 0.4)) { context in
@@ -978,78 +1041,95 @@ struct BriefPanel: View {
     self.open = open
   }
 
+  /// Three levels, as in newnew+: the summary large; each outlet's angle in the news serif;
+  /// what they agree on and where they differ on a tile; the note in grey.
   var body: some View {
-    VStack(alignment: .leading, spacing: Rhythm.row) {
-      EyebrowRow(brief.isGenerated ? titles.heading : "Preview") {
-        if newSources > 0 {
-          Button(action: refresh) { SignalBadge(.attention, "\(newSources) new · Update") }
-            .buttonStyle(.plain)
+    VStack(alignment: .leading, spacing: Rhythm.section - Rhythm.tight) {
+      VStack(alignment: .leading, spacing: Rhythm.beat) {
+        EyebrowRow(brief.isGenerated ? titles.heading : "Preview") {
+          if newSources > 0 {
+            Button(action: refresh) { SignalBadge(.attention, "\(newSources) new · Update") }
+              .buttonStyle(.plain)
+          }
+        }
+        if !brief.summary.isEmpty {
+          Text(brief.summary)
+            .font(.title3)
+            .lineSpacing(4)
+            .foregroundStyle(Swiss.ink)
+            .fixedSize(horizontal: false, vertical: true)
         }
       }
-      if !brief.summary.isEmpty {
-        Text(brief.summary).font(.body).fixedSize(horizontal: false, vertical: true)
-      }
-      if !brief.sharedFacts.isEmpty {
-        section(titles.first, brief.sharedFacts, mark: Swiss.mint)
-      }
-      if !brief.differences.isEmpty {
-        section(titles.second, brief.differences, mark: Swiss.orange)
-      }
-      if let takeaways = brief.takeaways, !takeaways.isEmpty {
-        section("Take from it", takeaways, mark: Swiss.ink)
-      }
       if !brief.angles.isEmpty {
-        VStack(alignment: .leading, spacing: 10) {
-          Eyebrow(brief.angles.count == 1 ? "The outlet's angle" : "Each outlet's angle")
+        VStack(alignment: .leading, spacing: Rhythm.row) {
+          Text(brief.angles.count == 1 ? "How it's told" : "How each outlet tells it")
+            .font(.footnote.weight(.medium)).foregroundStyle(Swiss.muted)
           ForEach(brief.angles, id: \.self) { angle in
-            // Each one opens that outlet's article, like the coverage rows below.
-            let article = outletArticle(angle.outlet)
-            let isHovered = highlightedOutlet?.caseInsensitiveCompare(angle.outlet) == .orderedSame
-            Button { if let article { open(article.url) } } label: {
-              HStack(alignment: .firstTextBaseline, spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                  Text(angle.outlet)
-                    .font(.footnote.weight(isHovered ? .semibold : .medium))
-                    .foregroundStyle(isHovered ? Swiss.ink : Swiss.muted)
-                  Text(angle.focus).font(.subheadline).foregroundStyle(Swiss.ink)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 6)
-                if let article {
-                  // As on the coverage rows: where it opens.
-                  Image(systemName: article.videoID != nil ? "play.rectangle" : article.audioURL != nil ? "headphones" : "arrow.up.right")
-                    .font(.footnote.weight(.medium)).foregroundStyle(isHovered ? Swiss.ink : Swiss.muted)
-                }
-              }
-              .padding(.vertical, 3)
-              .padding(.horizontal, 6)
-              .background(isHovered ? Swiss.ink.opacity(0.06) : Color.clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-              .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(article == nil)
-            .onHover { hovering in
-              withAnimation(.easeOut(duration: 0.15)) {
-                if hovering {
-                  highlightedOutlet = angle.outlet
-                } else if highlightedOutlet?.caseInsensitiveCompare(angle.outlet) == .orderedSame {
-                  highlightedOutlet = nil
-                }
-              }
-            }
-            .accessibilityHint("Opens \(angle.outlet)'s article")
+            angleRow(angle)
           }
         }
       }
+      let takeaways = brief.takeaways ?? []
+      if !brief.sharedFacts.isEmpty || !brief.differences.isEmpty || !takeaways.isEmpty {
+        VStack(alignment: .leading, spacing: Rhythm.section - Rhythm.tight) {
+          if !brief.sharedFacts.isEmpty { section(titles.first, brief.sharedFacts, mark: Swiss.ink) }
+          if !brief.differences.isEmpty { section(titles.second, brief.differences, mark: Swiss.orange) }
+          if !takeaways.isEmpty { section("Take from it", takeaways, mark: Swiss.ink) }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .tile(.plain)
+      }
       Text(footnote)
         .font(.caption)
-        .tileSecondary()
+        .foregroundStyle(Swiss.muted)
         .fixedSize(horizontal: false, vertical: true)
     }
-    .padding(18)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .tile(.plain)
+  }
+
+  /// One outlet's angle: its name small and grey, the angle in the headline serif; it opens
+  /// that outlet's article, like the coverage rows below.
+  private func angleRow(_ angle: ClusterPerspectiveBrief.Angle) -> some View {
+    let article = outletArticle(angle.outlet)
+    let isHovered = highlightedOutlet?.caseInsensitiveCompare(angle.outlet) == .orderedSame
+    return Button { if let article { open(article.url) } } label: {
+      VStack(alignment: .leading, spacing: Rhythm.tight) {
+        HStack(spacing: 6) {
+          Text(angle.outlet).font(.footnote.weight(.medium))
+          if let article {
+            // As on the coverage rows: where it opens.
+            Image(systemName: article.videoID != nil ? "play.rectangle" : article.audioURL != nil ? "headphones" : "arrow.up.right")
+              .font(.caption2)
+          }
+        }
+        .foregroundStyle(isHovered ? Swiss.ink : Swiss.muted)
+        // The model often starts lower case ("immediate casualties…").
+        Text(angle.focus.prefix(1).uppercased() + angle.focus.dropFirst())
+          .font(Swiss.headline(20, relativeTo: .headline))
+          .lineSpacing(2)
+          .foregroundStyle(Swiss.ink)
+          .multilineTextAlignment(.leading)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.vertical, 3)
+      .padding(.horizontal, isHovered ? 6 : 0)
+      .background(isHovered ? Swiss.ink.opacity(0.06) : Color.clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .disabled(article == nil)
+    .onHover { hovering in
+      withAnimation(.easeOut(duration: 0.15)) {
+        if hovering {
+          highlightedOutlet = angle.outlet
+        } else if highlightedOutlet?.caseInsensitiveCompare(angle.outlet) == .orderedSame {
+          highlightedOutlet = nil
+        }
+      }
+    }
+    .accessibilityHint("Opens \(angle.outlet)'s article")
   }
 
   var titles: (heading: String, first: String, second: String) {
@@ -1067,12 +1147,12 @@ struct BriefPanel: View {
   }
 
   func section(_ title: String, _ lines: [String], mark: Color) -> some View {
-    VStack(alignment: .leading, spacing: 8) {
-      Eyebrow(title)
+    VStack(alignment: .leading, spacing: Rhythm.beat) {
+      Text(title).font(.footnote.weight(.medium)).foregroundStyle(Swiss.muted)
       ForEach(lines, id: \.self) { line in
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-          BulletDot(color: mark)
-          Text(line).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+          BulletDot(color: mark, textStyle: .body)
+          Text(line).font(.body).lineSpacing(3).foregroundStyle(Swiss.ink).fixedSize(horizontal: false, vertical: true)
         }
       }
     }
