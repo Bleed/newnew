@@ -30,7 +30,14 @@ struct PlusStoryView: View {
         statusSection
         if let story = writer.story {
           articleSection(story)
+        }
+        if let story = writer.story, !story.keyPoints.isEmpty {
           pointsSection(story)
+        } else {
+          // Until the key points arrive, what each other outlet's feed says, in their place.
+          feedsSection
+        }
+        if let story = writer.story {
           timelineSection(story)
           disagreeSection(story)
         }
@@ -130,6 +137,11 @@ struct PlusStoryView: View {
             .padding(.top, Rhythm.beat - Rhythm.tight)
         } else if let dek = writer.story?.dek {
           Ingress(text: CitedText.plain(dek))
+            .padding(.top, Rhythm.beat - Rhythm.tight)
+        } else if let intro = intro(lead) {
+          // Until the brief's short version arrives, the lead outlet's own intro from its feed:
+          // something to read at once, in the place the short version takes.
+          Ingress(text: intro)
             .padding(.top, Rhythm.beat - Rhythm.tight)
         }
       }
@@ -236,6 +248,49 @@ struct PlusStoryView: View {
           }
         }
       }
+    }
+  }
+
+  /// A feed's intro, when it says more than its headline.
+  private func intro(_ item: ArticleItem) -> String? {
+    let text = item.snippet.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard text.count > 20, !item.title.localizedCaseInsensitiveContains(text), !text.localizedCaseInsensitiveContains(item.title) else { return nil }
+    return text
+  }
+
+  /// The other outlets' headlines and intros from their feeds, each said once: sister sites
+  /// (The Local's) carry the same headline and intro.
+  private var otherFeeds: [ArticleItem] {
+    var seen = Set([lead.map { Self.fingerprint($0) } ?? ""])
+    return Array(StoryWriter.pickSources(cluster).filter { seen.insert(Self.fingerprint($0)).inserted }.prefix(4))
+  }
+
+  private static func fingerprint(_ item: ArticleItem) -> String {
+    item.title.lowercased().filter(\.isLetter).prefix(60) + "|" + item.snippet.lowercased().filter(\.isLetter).prefix(60)
+  }
+
+  @ViewBuilder
+  private var feedsSection: some View {
+    let others = otherFeeds
+    if !others.isEmpty {
+      section("From the feeds") {
+        ForEach(others, id: \.url) { item in
+          VStack(alignment: .leading, spacing: Rhythm.tight) {
+            Text(item.outlet).font(.footnote.weight(.medium)).foregroundStyle(Swiss.muted)
+            Text(item.title)
+              .font(Swiss.headline(20, relativeTo: .title3))
+              .foregroundStyle(Swiss.ink)
+              .fixedSize(horizontal: false, vertical: true)
+            if let intro = intro(item) {
+              Text(intro)
+                .font(.subheadline)
+                .foregroundStyle(Swiss.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+          }
+        }
+      }
+      .transition(.opacity)
     }
   }
 
