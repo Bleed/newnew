@@ -17,6 +17,7 @@ struct PublisherPageView: View {
   @State private var summarizing = false
   @State private var failure: String?
   @State private var showsPanel = false
+  @State private var reading = false
 
   var body: some View {
     WebPage(url: url, state: page)
@@ -52,6 +53,7 @@ struct PublisherPageView: View {
         summary = nil
         failure = nil
         showsPanel = false
+        reading = false
       }
   }
 
@@ -71,7 +73,7 @@ struct PublisherPageView: View {
   }
 
   /// Laid out like Safari's own view: done (✓) and the site at the top with the menu (Summarize,
-  /// Share, Open in Safari); back, share, reload and Safari floating at the foot. All Liquid Glass.
+  /// Share, Open in Safari); back floating at the foot. All Liquid Glass.
   private var topControls: some View {
     let current = page.url ?? url
     return HStack {
@@ -85,6 +87,12 @@ struct PublisherPageView: View {
         .lineLimit(1)
       Spacer(minLength: 8)
       Menu {
+        Button {
+          Task { await toggleReader() }
+        } label: {
+          Label(reading ? "Hide Reader" : "Show Reader", systemImage: "doc.plaintext")
+        }
+        Divider()
         if maySummarize {
           Button {
             if summary != nil || failure != nil {
@@ -101,35 +109,23 @@ struct PublisherPageView: View {
         ShareLink(item: current) { Label("Share", systemImage: "square.and.arrow.up") }
         Button("Open in Safari", systemImage: "safari") { UIApplication.shared.open(current) }
       } label: {
-        GlassIcon(symbol: "line.3.horizontal")
+        PageMenuIcon()
       }
       .buttonStyle(.plain)
-      .accessibilityLabel("Menu")
+      .accessibilityLabel("More")
     }
     .padding(.horizontal, Swiss.pageInset)
     .padding(.top, 4)
   }
 
   private var bottomControls: some View {
-    let current = page.url ?? url
-    return HStack {
+    HStack {
       Button { page.webView?.goBack() } label: { GlassIcon(symbol: "chevron.backward") }
         .buttonStyle(.plain)
         .disabled(!page.canGoBack)
         .opacity(page.canGoBack ? 1 : 0.4)
         .accessibilityLabel("Back")
       Spacer()
-      HStack(spacing: 4) {
-        ShareLink(item: current) { CapsuleIcon(symbol: "square.and.arrow.up") }
-          .accessibilityLabel("Share")
-        Button { page.webView?.reload() } label: { CapsuleIcon(symbol: "arrow.clockwise") }
-          .accessibilityLabel("Reload")
-        Button { UIApplication.shared.open(current) } label: { CapsuleIcon(symbol: "safari") }
-          .accessibilityLabel("Open in Safari")
-      }
-      .buttonStyle(.plain)
-      .padding(.horizontal, 6)
-      .glassEffect(.regular.interactive(), in: .capsule)
     }
     .padding(.horizontal, Swiss.pageInset)
     .padding(.bottom, 4)
@@ -181,6 +177,75 @@ struct PublisherPageView: View {
     .glassEffect(.regular.tint(Swiss.canvas.opacity(0.85)), in: .rect(cornerRadius: 22))
   }
 
+  /// Reader, as in Safari: the page itself is rewritten in place (its title and article
+  /// paragraphs, in the news serif, without ads or menus), inside the publisher's page. Nothing
+  /// is taken out of it; Hide Reader puts the page back as it was.
+  private func toggleReader() async {
+    guard let webView = page.webView else { return }
+    let on = !reading
+    let done = (try? await webView.evaluateJavaScript(on ? Self.readerOnScript : Self.readerOffScript)) as? Bool ?? false
+    if done || !on { reading = on }
+    if on && done { webView.scrollView.setContentOffset(CGPoint(x: 0, y: -webView.scrollView.adjustedContentInset.top), animated: false) }
+  }
+
+  static let readerOnScript = """
+    (function () {
+      if (document.getElementById('newnew-reader')) return true;
+      // The article is the block holding the most long paragraphs (as Safari's Reader finds it).
+      var counts = new Map();
+      Array.from(document.body.querySelectorAll('p')).forEach(function (p) {
+        if ((p.textContent || '').trim().length < 60 || p.closest('figure, figcaption, [class*="caption"]')) return;
+        var parent = p.parentElement;
+        counts.set(parent, (counts.get(parent) || 0) + 1);
+      });
+      var root = null, best = 0;
+      counts.forEach(function (n, el) { if (n > best) { best = n; root = el; } });
+      if (!root || best < 3) return false;
+      var parts = Array.from(root.querySelectorAll('p, h2, h3, blockquote'))
+        .filter(function (el) { return (el.textContent || '').trim().length > 40 || /^H/.test(el.tagName); })
+        .filter(function (el) { return !el.closest('nav, footer, aside, figure, figcaption, form, [class*="caption"], [class*="credit"]'); });
+      var heading = document.querySelector('h1');
+      var box = document.createElement('div');
+      box.id = 'newnew-reader';
+      var style = document.createElement('style');
+      style.textContent = '#newnew-reader{max-width:640px;margin:0 auto;padding:12px 22px 80px;' +
+        'font:19px/1.55 -apple-system,system-ui;color:#111;background:#FAFAFA}' +
+        '#newnew-reader h1{font:400 34px/1.15 "Times New Roman",serif;margin:8px 0 6px}' +
+        '#newnew-reader .site{font:500 14px -apple-system;color:#888;margin-bottom:22px}' +
+        '#newnew-reader h2,#newnew-reader h3{font:400 24px/1.2 "Times New Roman",serif;margin:28px 0 8px}' +
+        '#newnew-reader p{margin:0 0 18px}#newnew-reader blockquote{margin:0 0 18px;padding-left:14px;border-left:2px solid #ccc}' +
+        '@media (prefers-color-scheme: dark){#newnew-reader{color:#eee;background:#000}}' +
+        'body.newnew-reading > :not(#newnew-reader){display:none !important}' +
+        'body.newnew-reading{background:#FAFAFA !important}' +
+        '@media (prefers-color-scheme: dark){body.newnew-reading{background:#000 !important}}';
+      box.appendChild(style);
+      var site = document.createElement('div');
+      site.className = 'site';
+      site.textContent = location.hostname.replace(/^www\\./, '');
+      box.appendChild(site);
+      var title = document.createElement('h1');
+      title.textContent = heading ? (heading.textContent || '').trim() : document.title;
+      box.appendChild(title);
+      parts.forEach(function (el) {
+        var copy = document.createElement(el.tagName === 'P' ? 'p' : el.tagName.toLowerCase());
+        copy.textContent = (el.textContent || '').trim();
+        box.appendChild(copy);
+      });
+      document.body.appendChild(box);
+      document.body.classList.add('newnew-reading');
+      return true;
+    })()
+    """
+
+  static let readerOffScript = """
+    (function () {
+      var box = document.getElementById('newnew-reader');
+      if (box) box.remove();
+      document.body.classList.remove('newnew-reading');
+      return true;
+    })()
+    """
+
   private func summarize() async {
     guard !summarizing, let webView = page.webView else { return }
     summarizing = true
@@ -226,15 +291,18 @@ private struct GlassIcon: View {
   }
 }
 
-/// An icon inside the bottom glass capsule.
-private struct CapsuleIcon: View {
-  let symbol: String
+/// Safari's page-menu mark: three lines, the last one shorter, on a round glass button.
+private struct PageMenuIcon: View {
   var body: some View {
-    Image(systemName: symbol)
-      .font(.body.weight(.medium))
-      .foregroundStyle(Swiss.ink)
-      .frame(width: 48, height: 44)
-      .contentShape(.rect)
+    VStack(alignment: .leading, spacing: 4) {
+      Capsule().frame(width: 17, height: 1.8)
+      Capsule().frame(width: 17, height: 1.8)
+      Capsule().frame(width: 11, height: 1.8)
+    }
+    .foregroundStyle(Swiss.ink)
+    .frame(width: 44, height: 44)
+    .glassEffect(.regular.interactive(), in: .circle)
+    .contentShape(.circle)
   }
 }
 
