@@ -105,6 +105,14 @@ nonisolated enum YouTubeSuggestions {
 /// Care for particular outlets, from their published terms (docs/feed-terms-review-2026-11-17.md).
 /// The server's breaking detection keeps its own copy of `noAI` (alerts.mjs, `NO_MINING`).
 nonisolated enum OutletRules {
+  #if PLUS
+    // newnew+ is the owner's private reader, never distributed: none of the public app's
+    // per-outlet limits apply there. The public app compiles the lists below.
+    static let verbatim: Set<String> = []
+    static let noAI: Set<String> = []
+    static let noPictures: Set<String> = []
+    static let safariHosts: [String] = []
+  #else
   /// RSS terms that let a reader show the feed but not modify it: no description, since a cut
   /// one would be modified (Fox News, ESPN, ScienceDaily, Yahoo, TechCrunch).
   static let verbatim: Set<String> = [
@@ -127,6 +135,7 @@ nonisolated enum OutletRules {
   static let noPictures: Set<String> = ["BBC News", "BBC Sport", "ScienceDaily", "The Washington Post"]
   /// Terms against showing their pages inside another app: links open in Safari (or their app).
   static let safariHosts: [String] = ["aljazeera.com"]
+  #endif
 
   static func allowsAI(_ outlet: String) -> Bool { !noAI.contains(outlet) }
   static func opensInSafari(_ url: URL) -> Bool {

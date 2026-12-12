@@ -39,6 +39,33 @@ or setting changed in Xcode is lost at the next `xcodegen generate` (which `rele
 Builds 27 and 28 were archived from Xcode on 2026-10-25; bump past 28. Internal TestFlight
 group "Team" gets every upload automatically. The icon must stay opaque (no alpha channel).
 
+## newnew+ (private build)
+
+A second target, `NewnewPlus` ("newnew+", "newnew plus" on the home screen, `com.svein.newnew.plus`, iOS 27), for the owner only:
+never on the App Store (Xcode or internal TestFlight). It compiles the same `Newnew/` files
+(minus `App/NewnewApp.swift`) plus `Plus/`, with the condition `PLUS`; differences sit in short
+`#if PLUS` blocks (`OutletRules`, the pager's story page) and the public build compiles the
+`#else` branch unchanged. Its story page reads every outlet's full text (`ArticleExtractor`,
+the owner's own logins through a sign-in web view, never paywall tricks) and Apple
+Intelligence writes one cited brief (`StoryWriter`, since 2026-12-12: headline, a 2–3 sentence short version, a verified quote, 3–5 key points, where outlets differ; no whole article or timeline, which made the phone warm. The device reads each article's opening, up to 2,400 characters shared out, in one pass, no note pass first; ~10 s in the Simulator: Private Cloud Compute first, which needs
+the `com.apple.developer.private-cloud-compute` entitlement or the app crashes; the team's App ID
+doesn't have it yet, so only Simulator builds carry it and compile `PCC`, devices write on the iPhone; else the
+device model with permissive guardrails; `-plus.deviceOnly YES` forces the device). Speed: while it works a card floats at the foot of the page (`WorkCard`, nothing on the page moves; once written, or on opening a story written ahead, it says so for 6 s, then goes; a tap opens every step, `WorkSteps`: each article read and its length, Private Cloud Compute asked or declined, the story's word count); until the brief arrives the page shows the feeds' own words (the lead's intro where the short version goes, up to four other outlets' headlines and intros, repeats from sister sites left out, where the key points go); the answer streams onto the page as it's written; `StoryDesk` keeps one
+writer per story for the visit and writes ahead, one at a time and after the story on screen:
+the top two stories after each foreground sync and the next one in the pager, only on a cool
+phone (`thermalState` nominal) outside Low Power Mode. More details (a tap below the brief, `StoryAnalyst`, not while the brief writes): one more pass over the articles' text (3,000 characters each on the device; live pages keep the paragraphs that share two words with the headlines) for each outlet's angle (news serif), what they agree on and where they differ (a tile), background, a timeline and what isn't known (grey), under the coverage spectrum; ~10–13 s in the Simulator, shown in the floating card as it goes (`AnalysisCard`: angles, agree, context, timeline, then how long it took), kept in `PlusCache` `.analyses`. The page also has the story's videos and episodes (`MediaFold`), the lead's `HeadlineCredit` and a "Read at <outlet>" pill, and a tapped picture opens the pictures full screen. This is newnew+ only: the public app keeps Rule 2. A sideways strip in a story
+sets `PagerLock` so the pager doesn't turn the page. Plan:
+docs/desk-plan.md. Build: `xcodebuild -scheme NewnewPlus`.
+
+On the home screen it is "newnew plus", with newnew's icon in negative (black on white,
+`Scripts/render-plus-icon.swift` inverts AppIcon's PNG). It shares newnew's iCloud key-value
+store (`com.apple.developer.ubiquity-kvstore-identifier` = the team prefix + com.svein.newnew, in
+`Plus/App/NewnewPlus-Device.entitlements` and the Simulator's entitlements), so `CloudSync`
+keeps both apps on the same outlets, own feeds, categories, topics, reads and look. Its first
+join (`cloud.joined.newnew`, under `#if PLUS`) lets newnew's outlets, own feeds and topics
+replace newnew+'s own instead of merging them. No CloudKit or pushes. Internal TestFlight: `Scripts/release.sh --plus --upload`
+(needs its own App Store Connect record, bundle ID com.svein.newnew.plus).
+
 ## Layout
 
 | Path | What |

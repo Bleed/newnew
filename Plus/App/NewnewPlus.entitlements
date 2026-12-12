@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyLists-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>com.apple.developer.private-cloud-compute</key>
+	<true/>
+	<!-- newnew's own iCloud key-value store (same team), so newnew+ reads from the same sources. -->
+	<key>com.apple.developer.ubiquity-kvstore-identifier</key>
+	<string>$(TeamIdentifierPrefix)com.svein.newnew</string>
+</dict>
+</plist>
