@@ -68,10 +68,14 @@ struct PublisherPageView: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Done")
       Spacer(minLength: 8)
+      // On a small glass pill, so the name stays readable over the page scrolling behind it.
       Text(Self.site(current))
-        .font(.body.weight(.medium))
+        .font(.subheadline.weight(.medium))
         .foregroundStyle(Swiss.ink)
         .lineLimit(1)
+        .padding(.horizontal, 14)
+        .frame(height: 36)
+        .glassEffect(.regular, in: .capsule)
       Spacer(minLength: 8)
       Menu {
         Button {
