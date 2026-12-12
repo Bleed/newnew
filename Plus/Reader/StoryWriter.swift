@@ -87,6 +87,8 @@ nonisolated struct WrittenStory: Codable, Sendable, Equatable {
   private(set) var handedOver = false
   /// This run writes the story (none kept yet, or a rewrite), not only refreshes its articles.
   private(set) var willWrite = false
+  /// How long the last writing took, reading included (this visit only).
+  private(set) var tookSeconds: Double?
 
   /// Written articles, at most this many outlets: enough for every side, small enough to read.
   static let maxSources = 8
@@ -118,6 +120,7 @@ nonisolated struct WrittenStory: Codable, Sendable, Equatable {
     handedOver = false
     if !rewrite, let cached: WrittenStory = PlusCache.load(.stories, key: key) { story = cached }
     willWrite = rewrite || story == nil
+    let started = Date.now
 
     // Every article, in parallel; each shows as it arrives.
     phase = .reading(done: 0, of: picked.count)
@@ -167,6 +170,7 @@ nonisolated struct WrittenStory: Codable, Sendable, Equatable {
       written.sources = numbered
       PlusCache.save(written, .stories, key: key)
       story = written
+      tookSeconds = Date.now.timeIntervalSince(started)
       phase = .done
     } catch {
       phase = story == nil ? .failed(StoryAI.describe(error)) : .done

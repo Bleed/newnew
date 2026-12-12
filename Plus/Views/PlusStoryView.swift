@@ -14,6 +14,9 @@ struct PlusStoryView: View {
   @State private var reading: ReaderItem?
   /// The whole written story is shown; until then, the short version and a way in.
   @State private var expanded = false
+  /// The work card shows "written" for a moment; bumped to show it again.
+  @State private var showsDone = false
+  @State private var doneShown = 0
 
   init(cluster: StoryCluster, upNext: [StoryCluster] = []) {
     self.cluster = cluster
@@ -53,7 +56,7 @@ struct PlusStoryView: View {
     // What it's doing floats over the page, so nothing moves when it comes and goes (an
     // already written story being refreshed shows nothing).
     .safeAreaInset(edge: .bottom, spacing: 0) {
-      if isWorking {
+      if isWorking || showsDone {
         WorkCard(writer: writer)
           .padding(.horizontal, Swiss.pageInset)
           .padding(.bottom, 8)
@@ -61,7 +64,17 @@ struct PlusStoryView: View {
           .transition(.move(edge: .bottom).combined(with: .opacity))
       }
     }
-    .animation(.smooth(duration: 0.35), value: isWorking)
+    .animation(.smooth(duration: 0.35), value: isWorking || showsDone)
+    // Once written (or opened already written), the card says so for a few seconds, then goes.
+    .onChange(of: writer.isWorking) { was, now in
+      if was, !now, writer.story != nil { doneShown += 1 }
+    }
+    .task(id: doneShown) {
+      guard doneShown > 0 else { return }
+      showsDone = true
+      try? await Task.sleep(for: .seconds(6))
+      if !Task.isCancelled { showsDone = false }
+    }
     .navigationBarTitleDisplayMode(.inline)
     .environment(\.openURL, OpenURLAction { url in
       // A citation: its source in the reader.
@@ -97,6 +110,7 @@ struct PlusStoryView: View {
       SourceReaderView(item: item.item, number: number(of: item.item), initial: writer.article(for: item.item))
     }
     .onAppear {
+      if writer.story != nil, !isWorking { doneShown += 1 }
       StoryDesk.shared.open(cluster)
       StoryDesk.shared.prewrite(upNext)
     }
@@ -676,19 +690,32 @@ struct WorkCard: View {
   }
   private var words: Int { WorkSteps.words(writer.story) }
   private var writing: Bool { engine != nil }
+  private var done: Bool { !writer.isWorking && writer.story != nil }
 
   private var stages: [Stage] {
+    if done {
+      let full = writer.story?.sources.filter(\.isFull).count ?? full.count
+      return [Stage(title: "Read \(full)/\(writer.sources.count)", state: .done), Stage(title: "\(words) words", state: .done)]
+    }
     let read = reading ? "Reading \(writer.sources.filter { writer.article(for: $0) != nil || writer.failures.contains($0.url) }.count)/\(writer.sources.count)" : "Read \(full.count)/\(writer.sources.count)"
     var stages = [Stage(title: read, state: reading ? .running : .done)]
     if engine == .cloud || writer.handedOver {
       stages.append(Stage(title: "Cloud", state: writer.handedOver ? .skipped : .running))
     }
-    stages.append(Stage(title: words > 0 ? "\(words) words" : "Write", state: writing ? .running : .waiting))
+    stages.append(Stage(title: writing && words > 0 ? "\(words) words" : "Write", state: writing ? .running : .waiting))
     return stages
   }
 
   /// The line being worked on: the article being read, or the brief's newest words.
   private var detail: String {
+    if done, let story = writer.story {
+      let count = "\(story.sources.count) \(story.sources.count == 1 ? "article" : "articles")"
+      let engine = story.engine == .cloud ? "Private Cloud Compute" : "Apple Intelligence on this iPhone"
+      if let seconds = writer.tookSeconds {
+        return "Written by \(engine) from \(count) in \(Int(seconds.rounded())) s."
+      }
+      return "Written ahead by \(engine) from \(count), \(story.createdAt.shortAgo) ago."
+    }
     if reading {
       let next = writer.sources.first { writer.article(for: $0) == nil && !writer.failures.contains($0.url) }
       return next.map { "\($0.outlet): \($0.title)" } ?? "Reading every outlet's article."
