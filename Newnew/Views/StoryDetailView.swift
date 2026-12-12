@@ -109,46 +109,17 @@ enum LinkOpener {
   }
 }
 
-/// Wrapper so a `URL` can drive the in-window browser view.
+/// The page open in the story's own browser, and whose article it is.
 private struct ActiveWebURL: Identifiable, Equatable {
   let url: URL
+  var outlet: String?
   var id: String { url.absoluteString }
-}
-
-/// Embeds Safari directly inside the same story window edge-to-edge.
-private struct InAppSafariView: UIViewControllerRepresentable {
-  let url: URL
-  var onFinish: () -> Void = {}
-
-  func makeCoordinator() -> Coordinator {
-    Coordinator(onFinish: onFinish)
-  }
-
-  func makeUIViewController(context: Context) -> SFSafariViewController {
-    let config = SFSafariViewController.Configuration()
-    config.entersReaderIfAvailable = false
-    config.barCollapsingEnabled = true
-    let safari = SFSafariViewController(url: url, configuration: config)
-    safari.dismissButtonStyle = .done
-    safari.delegate = context.coordinator
-    return safari
-  }
-
-  func updateUIViewController(_ uiViewController: SFSafariViewController, context: Context) {}
-
-  final class Coordinator: NSObject, SFSafariViewControllerDelegate {
-    let onFinish: () -> Void
-    init(onFinish: @escaping () -> Void) { self.onFinish = onFinish }
-    func safariViewControllerDidFinish(_ controller: SFSafariViewController) {
-      Task { @MainActor in onFinish() }
-    }
-  }
 }
 
 /// One story: on wide windows (iPad / unfolded Duo), laid out in two independent scrolling
 /// columns (54% lead story, updates & interactive coverage spectrum on the left; 46% videos/podcasts,
 /// AI perspective & filterable outlet coverage list on the right). When an article link is tapped,
-/// `InAppSafariView` opens across 100% of the window edge-to-edge without any side menu.
+/// `PublisherPageView` opens across the whole window, with Summarize where the outlet allows AI.
 struct StoryDetailView: View {
   let cluster: StoryCluster
   @Environment(FeedSyncPipeline.self) var pipeline
@@ -199,13 +170,12 @@ struct StoryDetailView: View {
 
         // Full-width, edge-to-edge browser inside the same window (no side menu or top header bar)
         if let active = activeWebURL {
-          InAppSafariView(url: active.url) {
+          PublisherPageView(url: active.url, outlet: active.outlet) {
             withAnimation(.snappy(duration: 0.22)) {
               activeWebURL = nil
             }
           }
           .id(active.id)
-          .ignoresSafeArea()
           .transition(.opacity)
         }
       }
@@ -530,7 +500,9 @@ struct StoryDetailView: View {
   private func openResolvedURL(_ url: URL) {
     LinkOpener.open(url) {
       withAnimation(.snappy(duration: 0.22)) {
-        activeWebURL = ActiveWebURL(url: url)
+        // The story's article at this address, so its outlet's AI rules apply to Summarize.
+        let outlet = cluster.articles.first { $0.url == url.absoluteString }?.outlet
+        activeWebURL = ActiveWebURL(url: url, outlet: outlet)
       }
     }
   }

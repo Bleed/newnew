@@ -421,6 +421,51 @@ enum IntelligenceService {
     return nil
   }
 
+  // MARK: The page being read
+
+  /// The publisher's page the reader has open, summed up in 3 to 5 lines, on a tap
+  /// (`PublisherPageView`, never for `OutletRules.noAI` outlets). Nothing is stored. The default
+  /// guardrails first, then the permissive ones (they decline much hard news); the text halved
+  /// if it doesn't fit. Nil without the model or when it declines.
+  static func pageSummary(_ text: String) async -> [String]? {
+    refreshAvailability()
+    #if canImport(FoundationModels)
+      guard isAvailable else { return nil }
+      let instructions = """
+        You sum up the news article on a web page for its reader. Use only what the page says; \
+        add nothing. Ignore menus, adverts, captions and links to other stories. Write in the \
+        article's language.
+        """
+      func lines(_ raw: String) -> [String] {
+        // "- ", "• - ", "1. ": every list mark before the words goes; lines without one aren't points.
+        raw.split(whereSeparator: \.isNewline).compactMap { line in
+          let plain = line.replacingOccurrences(of: "**", with: "")
+          let marks = #"^\s*((?:[-•*–·]|\d+[.)])\s*)+"#
+          guard let range = plain.range(of: marks, options: .regularExpression) else { return nil }
+          let text = plain[range.upperBound...].trimmingCharacters(in: .whitespaces)
+          return text.isEmpty ? nil : text
+        }
+      }
+      var limit = 6_000
+      for model in [SystemLanguageModel.default, SystemLanguageModel(guardrails: .permissiveContentTransformations)] {
+        while true {
+          let prompt = "\(cleanHTML(String(text.prefix(limit))))\n\nSum up this article in 3 to 5 short points, each a full sentence on its own line starting with \"- \"."
+          do {
+            let response = try await LanguageModelSession(model: model, instructions: instructions).respond(to: prompt)
+            let points = lines(response.content)
+            if !points.isEmpty { return Array(points.prefix(5)) }
+            break
+          } catch LanguageModelSession.GenerationError.exceededContextWindowSize where limit > 1_500 {
+            limit /= 2
+          } catch {
+            break
+          }
+        }
+      }
+    #endif
+    return nil
+  }
+
   // MARK: Ranking
 
   /// How much a news story matters for a general reader, 1–5, worked out from two plain

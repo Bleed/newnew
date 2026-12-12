@@ -436,7 +436,10 @@ headlines score ≥ 0.89 raw, so everything would merge. What the code does inst
 2. Bulk work (every article) uses only `NaturalLanguage` + `Accelerate`. `FoundationModels` runs
    on a tap, for one story or one topic, and its result is cached (`cachedPerspectiveBriefJSON`).
    Exceptions: a breaking alert's line (≤ 6 a day), written when the push wakes the app; and
-   the ranking's 1–5 for the top 20 news stories after a sync, optional (Settings › Ranking).
+   the ranking's 1–5 for the top 20 news stories after a sync, optional (Settings › Ranking);
+   and Summarize in the story page's browser (`PublisherPageView`, 2026-12-12): on a tap, the
+   page the reader has open, summed up in 3 to 5 lines (`IntelligenceService.pageSummary`),
+   never stored, never for `noAI` outlets or once the reader has left the article's site.
 3. Apple's default guardrails refuse much hard news ("May contain sensitive content" on riots,
    war). Briefs then retry with `.permissiveContentTransformations` (plain text in a SUMMARY/
    AGREE/DIFFER/ANGLE line format, parsed), and only then fall back to the headline preview with
@@ -469,6 +472,13 @@ headlines score ≥ 0.89 raw, so everything would merge. What the code does inst
 - The privacy page (github-scraper/site/privacy.html) has a "For publishers" section: removal
   within 48 hours of a request to publishers@newnew.news, through `feeds.json`.
 
+- The story page's browser is a `WKWebView` showing the publisher's page as served (ads,
+  paywall, analytics), controls at the top as Safari's were (close, back, the site, and a •••
+  menu: Summarize, Share, Open in Safari). Summarize reads only what that page shows the reader
+  (its article paragraphs, at most 8,000 characters), on a tap, and keeps nothing: the
+  browser-like way to sum up an article (sorted 2026-12-12: article text taken into newnew,
+  logins, article-page pictures and full-text analysis stay in newnew+). `LinkOpener.presentInApp`
+  (over sheets and the reel) is still Safari.
 - newnew publishes no news: each iPhone reads the publishers' public feeds itself, like any RSS
   reader, and keeps extracts to 150 characters. Pictures are the publisher's own files.
 - Photos are never full screen: the Top 10 reel's picture runs full width at the top of a story
